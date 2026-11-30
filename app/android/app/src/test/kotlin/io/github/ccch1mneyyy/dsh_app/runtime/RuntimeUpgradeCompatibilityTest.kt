@@ -54,9 +54,20 @@ class RuntimeUpgradeCompatibilityTest {
         assertEquals("user pip package", File(base, "rootfs/opt/python/lib/site-packages/custom.py").readText())
     }
 
-    @Test fun changedFactorySystemStopsWithoutResetting() {
+    @Test fun shippedBasePackageUpdatesStillAllowAnEngineOnlyUpgrade() {
         installed()
+        // The mirrors rotate noble point releases, so a newer APK can carry a base whose
+        // deb set differs. The installed system and Python are unchanged, so the engine
+        // alone is upgraded and the user's packages stay put.
         write("rootfs/etc/dsh-app/runtime.json", info("old").put("upgrade", descriptor("b".repeat(64))).toString())
+        assertEquals("a".repeat(64), check().baseId)
+        assertEquals("user tool", File(base, "rootfs/usr/bin/gh").readText())
+    }
+
+    @Test fun changedSystemVersionStopsWithoutResetting() {
+        installed()
+        write("rootfs/etc/dsh-app/runtime.json", info("old").put("upgrade",
+            descriptor("b".repeat(64)).put("ubuntuVersion", "26.04")).toString())
         rejected("base")
     }
 
@@ -153,6 +164,7 @@ class RuntimeUpgradeCompatibilityTest {
         write("rootfs/etc/os-release", "ID=ubuntu\nVERSION_ID=26.04\n")
         rejected("base")
         layeredAssets()
+        write("rootfs/opt/python/bin/python3", "changed python")
         write("rootfs/etc/dsh-app/runtime.json", info("old").put("upgrade", descriptor("b".repeat(64))).toString())
         rejected("base")
     }

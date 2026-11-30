@@ -97,12 +97,16 @@ class RuntimeUpgradeIntegrationTest {
         }
     }
 
-    @Test fun productionRouteDoesNotReinstallAnIncompatibleOrUnidentifiedExistingSystem() {
+    @Test fun productionRouteDoesNotReinstallAnUnidentifiedExistingSystem() {
         installed(true); stage()
         write("rootfs/etc/dsh-app/runtime.json", info("old", id = "b".repeat(64)).toString())
-        assertThrows(RuntimeUpgradeBlocked::class.java) { activate() }
+        // A newer APK's base packages may differ; the engine is upgraded, the system is kept.
+        activate()
         assertEquals("user gh", File(base, "rootfs/usr/bin/gh").readText())
-        assertEquals("old", File(base, "rootfs.version").readText())
+        assertEquals("user package database", File(base, "rootfs/var/lib/dpkg/status").readText())
+        assertEquals("new", File(base, "rootfs.version").readText())
+        base.deleteRecursively(); base.mkdirs()
+        installed(true); stage()
         File(base, "rootfs/etc/dsh-app/runtime.json").delete()
         assertThrows(RuntimeUpgradeBlocked::class.java) { activate() }
         assertEquals("user package database", File(base, "rootfs/var/lib/dpkg/status").readText())
