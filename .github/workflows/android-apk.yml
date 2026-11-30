@@ -66,25 +66,31 @@ jobs:
           mkdir -p "$HOME/.gradle/init.d"
           cat > "$HOME/.gradle/init.d/dsh-maven-repositories.gradle" <<'EOF'
           allprojects {
+              // Google's Central mirror and Aliyun go first: repo.maven.apache.org
+              // answers 429 to shared runner IPs often enough to fail a build, and a
+              // repository list is tried in order.
               buildscript {
                   repositories {
+                      maven { url = uri('https://maven-central.storage-download.googleapis.com/maven2') }
+                      maven { url = uri('https://maven.aliyun.com/repository/central') }
                       google()
                       mavenCentral()
-                      maven { url = uri('https://maven-central.storage-download.googleapis.com/maven2') }
                   }
               }
               repositories {
+                  maven { url = uri('https://maven-central.storage-download.googleapis.com/maven2') }
+                  maven { url = uri('https://maven.aliyun.com/repository/central') }
                   google()
                   mavenCentral()
-                  maven { url = uri('https://maven-central.storage-download.googleapis.com/maven2') }
               }
           }
           settingsEvaluated { settings ->
               settings.pluginManagement.repositories {
+                  maven { url = uri('https://maven-central.storage-download.googleapis.com/maven2') }
+                  maven { url = uri('https://maven.aliyun.com/repository/gradle-plugin') }
                   gradlePluginPortal()
                   google()
                   mavenCentral()
-                  maven { url = uri('https://maven-central.storage-download.googleapis.com/maven2') }
               }
               settings.dependencyResolutionManagement.repositoriesMode.set(
                   org.gradle.api.initialization.resolve.RepositoriesMode.PREFER_PROJECT
