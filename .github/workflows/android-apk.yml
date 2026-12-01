@@ -6,12 +6,12 @@ on:
       version:
         description: Official upstream version name, for example 1.6.0
         required: true
-        default: 1.6.0
+        default: 1.6.1
         type: string
       build_number:
         description: Official upstream Android versionCode
         required: true
-        default: '12010032'
+        default: '12010955'
         type: string
       release_revision:
         description: Optional fork release revision (does not change the APK version)
