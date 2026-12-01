@@ -37,7 +37,16 @@ internal fun checkEngineCompatibility(
     if (previous.optString("abi") != abi || shipped.optString("abi") != abi ||
         osIdentity(rootfs) != (base?.osRelease ?: osIdentity(payloadTree))) throw RuntimeUpgradeBlocked("base")
     if (previous.has("upgrade")) {
-        if (parseUpgrade(previous).baseId != next.baseId) throw RuntimeUpgradeBlocked("base")
+        // A newer APK may bundle Ubuntu package updates (the mirrors rotate their
+        // noble point releases), so the baseId can differ while the system itself
+        // is the same one the user is running. The engine layer is independent of
+        // those packages: upgrade it in place and leave the installed base alone.
+        // Anything that is not the same Ubuntu version and Python still stops here.
+        if (parseUpgrade(previous).baseId != next.baseId &&
+            (parseUpgrade(previous).ubuntuVersion != next.ubuntuVersion ||
+                !(if (base != null) matchesPython(rootfs, base.python3Sha256) else samePython(rootfs, payloadTree)))) {
+            throw RuntimeUpgradeBlocked("base")
+        }
     } else {
         // One-time adoption of old bundles. Do not infer compatibility just
         // from rNN or Node versions. Keep Python and all user pip packages.
