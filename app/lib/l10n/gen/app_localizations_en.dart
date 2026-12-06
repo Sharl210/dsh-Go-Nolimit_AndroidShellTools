@@ -1831,8 +1831,7 @@ class L10nEn extends L10n {
   String get androidShellEnable => 'Allow Android Shell';
 
   @override
-  String get androidShellEnableHint =>
-      'Independent of non-disruptive mode and screen confirmation.\n\nOnly adds an Android command channel; Ubuntu tools like bash and run_code keep working side by side.';
+  String get androidShellEnableHint => 'A separate switch, independent of non-disruptive mode and screen confirmation. It only adds an Android command channel; Ubuntu tools such as bash and run_code keep working, and both can be used together.';
 
   @override
   String get androidShellConfirmationNote =>
