@@ -8,7 +8,7 @@ import java.io.OutputStream
 
 internal object ShellWire {
     val magic = "DSH_ANDROID_SHELL_V1\n".toByteArray(Charsets.US_ASCII)
-    const val MAX_FRAME = ShellProtocol.ADB_FRAME_BYTES
+    const val MAX_FRAME = ShellProtocol.HARD_MAX_OUTPUT_BYTES
 
     fun write(output: OutputStream, bytes: ByteArray) {
         require(bytes.size <= MAX_FRAME)

@@ -30,22 +30,18 @@ internal class ShellPolicy(context: android.content.Context) {
         return status() + mapOf("ok" to true, "errorCode" to null)
     }
 
-    @Synchronized fun limits(): ShellLimits = ShellLimits(
+    @Synchronized fun limits(): ShellLimits = ShellProtocol.clampLimits(ShellLimits(
         maxCommandBytes = preferences.getInt(KEY_MAX_COMMAND_BYTES, ShellProtocol.DEFAULT_COMMAND_BYTES),
         maxTimeoutMs = preferences.getLong(KEY_MAX_TIMEOUT_MS, ShellProtocol.DEFAULT_TIMEOUT_MS),
         maxOutputBytes = preferences.getInt(KEY_MAX_OUTPUT_BYTES, ShellProtocol.MAX_OUTPUT_BYTES),
-    )
+    ))
 
     /**
      * Any positive value the user types is stored as entered. A non-positive value cannot mean
      * anything, so it falls back to the default instead of failing the whole save.
      */
     @Synchronized fun configureLimits(value: ShellLimits): Map<String, Any?> {
-        val normalized = ShellLimits(
-            maxCommandBytes = value.maxCommandBytes.takeIf { it > 0 } ?: ShellProtocol.DEFAULT_COMMAND_BYTES,
-            maxTimeoutMs = value.maxTimeoutMs.takeIf { it > 0 } ?: ShellProtocol.DEFAULT_TIMEOUT_MS,
-            maxOutputBytes = value.maxOutputBytes.takeIf { it > 0 } ?: ShellProtocol.MAX_OUTPUT_BYTES,
-        )
+        val normalized = ShellProtocol.clampLimits(value)
         preferences.edit().putInt(KEY_MAX_COMMAND_BYTES, normalized.maxCommandBytes)
             .putLong(KEY_MAX_TIMEOUT_MS, normalized.maxTimeoutMs)
             .putInt(KEY_MAX_OUTPUT_BYTES, normalized.maxOutputBytes).apply()

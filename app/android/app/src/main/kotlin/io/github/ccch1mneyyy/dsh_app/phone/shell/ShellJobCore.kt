@@ -44,8 +44,7 @@ internal class ShellJobCore(private val launch: (String, Long) -> ShellOwnedProc
         var bytes = 0
     }
 
-    fun start(id: String, command: String, timeoutMs: Long, limits: ShellLimits = ShellLimits(),
-              frameBytes: Int = ShellProtocol.ADB_FRAME_BYTES): Map<String, Any?> = synchronized(guard) {
+    fun start(id: String, command: String, timeoutMs: Long, limits: ShellLimits = ShellLimits()): Map<String, Any?> = synchronized(guard) {
         if (closed) return ShellProtocol.failure("notConnected")
         if (!validJobId(id)) return ShellProtocol.failure("invalidArguments")
         if (!ShellLimits.valid(limits)) return ShellProtocol.failure("invalidArguments")
@@ -53,13 +52,10 @@ internal class ShellJobCore(private val launch: (String, Long) -> ShellOwnedProc
         // A timeout outside the configured range is clamped here too: the host and the UI can
         // disagree about the ceiling, and that must not fail an otherwise valid command.
         val (bounded, notice) = ShellProtocol.clampTimeout(timeoutMs, limits.maxTimeoutMs)
-        // The capture budget is capped by what this transport can return, not by the user.
-        val (outputLimit, outputNotice) = ShellProtocol.clampOutput(limits.maxOutputBytes, frameBytes)
         val notices = buildList {
             if (command.toByteArray(Charsets.UTF_8).size > limits.maxCommandBytes) add(
                 "command 超过当前上限 ${limits.maxCommandBytes}，已照常执行。") // l10n:keep agent tool result
             notice?.let(::add)
-            outputNotice?.let(::add)
         }
         current?.let {
             if (it.id == id) return snapshot(it).map() // A lost start reply is never a replay.
@@ -67,7 +63,7 @@ internal class ShellJobCore(private val launch: (String, Long) -> ShellOwnedProc
         }
         if (id in retired) return ShellProtocol.failure("cancelled")
         current?.let { remember(it.id) }
-        val job = Job(id, outputLimit, notices)
+        val job = Job(id, limits.maxOutputBytes, notices)
         current = job
         job.deadline = timer.schedule({ stop(job, timedOut = true) }, bounded, TimeUnit.MILLISECONDS)
         Thread({ run(job, command, bounded) }, "dsh-shell-job").apply { isDaemon = true; start() }

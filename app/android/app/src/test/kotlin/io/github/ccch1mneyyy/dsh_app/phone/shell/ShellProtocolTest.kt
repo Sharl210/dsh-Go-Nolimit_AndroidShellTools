@@ -42,23 +42,19 @@ class ShellProtocolTest {
         assertNotNull(fallbackNotice)
     }
 
-    @Test fun outputBudgetIsCappedByTheTransportNotByTheUser() {
-        assertEquals(64 * 1024 to null, ShellProtocol.clampOutput(64 * 1024, 8 * 1024 * 1024))
-        val (capped, notice) = ShellProtocol.clampOutput(64 * 1024 * 1024, ShellProtocol.BINDER_FRAME_BYTES)
-        assertEquals(ShellProtocol.BINDER_FRAME_BYTES, capped)
-        assertNotNull(notice)
-        // ADB frames carry far more than a Binder transaction does.
-        assertTrue(ShellProtocol.ADB_FRAME_BYTES > ShellProtocol.BINDER_FRAME_BYTES)
-        assertEquals(ShellProtocol.ADB_FRAME_BYTES, ShellProtocol.frameBytes("adb"))
-        assertEquals(ShellProtocol.BINDER_FRAME_BYTES, ShellProtocol.frameBytes("shizuku"))
-    }
-
-    @Test fun configuredLimitsAcceptAnyPositiveValue() {
+    @Test fun configuredLimitsAcceptAnyPositiveValueAndClampOnlyTheExtremes() {
         assertTrue(ShellLimits.valid(ShellLimits(1, 1, 1)))
-        assertTrue(ShellLimits.valid(ShellLimits(10_000_000, 86_400_000, 10_000_000)))
+        // A setting far above daily use is stored exactly as entered.
+        val roomy = ShellProtocol.clampLimits(ShellLimits(900_000, 3_600_000, 6 * 1024 * 1024))
+        assertEquals(ShellLimits(900_000, 3_600_000, 6 * 1024 * 1024), roomy)
+        // The program ceiling still exists, and is stated.
+        assertEquals(ShellLimits(ShellProtocol.HARD_MAX_COMMAND_BYTES, ShellProtocol.HARD_MAX_TIMEOUT_MS,
+            ShellProtocol.HARD_MAX_OUTPUT_BYTES),
+            ShellProtocol.clampLimits(ShellLimits(Int.MAX_VALUE, Long.MAX_VALUE, Int.MAX_VALUE)))
+        // Non-positive values fall back to the defaults.
+        assertEquals(ShellLimits(), ShellProtocol.clampLimits(ShellLimits(0, 0, 0)))
+        assertEquals(ShellLimits(), ShellProtocol.clampLimits(ShellLimits(-5, -5, -5)))
         assertFalse(ShellLimits.valid(ShellLimits(0, 1000, 1024)))
-        assertFalse(ShellLimits.valid(ShellLimits(1024, 0, 1024)))
-        assertFalse(ShellLimits.valid(ShellLimits(1024, 1000, 0)))
     }
 
     @Test fun actualUidMustMatchExplicitBackend() {

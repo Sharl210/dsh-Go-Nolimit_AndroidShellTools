@@ -87,18 +87,14 @@ class ShellJobCoreTest {
         } finally { core.destroy() }
     }
 
-    @Test fun outputBudgetAboveTheFrameIsCappedAndReported() {
-        val child = Child(ByteArray(50_000) { 65 })
+    @Test fun aRaisedOutputBudgetCapturesMoreThanTheOldDefault() {
+        val child = Child(ByteArray(200_000) { 65 })
         val core = ShellJobCore { _, _ -> child }
         try {
-            val limits = ShellLimits(maxOutputBytes = 10_000_000)
-            core.start("job", "command", 2000, limits, frameBytes = 16_384)
+            core.start("job", "command", 2000, ShellLimits(maxOutputBytes = 512 * 1024))
             val result = finished(core)
-            assertEquals(16_384, (result["stdout"] as String).toByteArray(Charsets.UTF_8).size)
-            assertEquals(true, result["truncated"])
-            val notices = (result["limits"] as List<*>).filterIsInstance<String>()
-            assertEquals(1, notices.size)
-            assertTrue(notices.single().contains("16384"))
+            assertEquals(200_000, (result["stdout"] as String).toByteArray(Charsets.UTF_8).size)
+            assertEquals(false, result["truncated"])
         } finally { core.destroy() }
     }
 
