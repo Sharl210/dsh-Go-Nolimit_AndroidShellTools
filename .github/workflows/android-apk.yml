@@ -4,14 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Official upstream version name, for example 1.6.0
+        description: Official upstream version name, for example 1.7.0
         required: true
-        default: 1.6.1
+        default: 1.7.0
         type: string
       build_number:
         description: Official upstream Android versionCode
         required: true
-        default: '12010955'
+        default: '12060033'
         type: string
       release_revision:
         description: Optional fork release revision (does not change the APK version)
