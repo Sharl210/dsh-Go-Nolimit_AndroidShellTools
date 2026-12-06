@@ -3707,7 +3707,7 @@ abstract class L10n {
   /// No description provided for @androidShellLimitCommandLabel.
   ///
   /// In zh, this message translates to:
-  /// **'命令最大字节数'**
+  /// **'命令字节上限'**
   String get androidShellLimitCommandLabel;
 
   /// No description provided for @androidShellLimitTimeoutLabel.
@@ -3719,7 +3719,7 @@ abstract class L10n {
   /// No description provided for @androidShellLimitOutputLabel.
   ///
   /// In zh, this message translates to:
-  /// **'输出最大字节数'**
+  /// **'输出字节上限'**
   String get androidShellLimitOutputLabel;
 
   /// No description provided for @androidShellMaxCommandBytes.

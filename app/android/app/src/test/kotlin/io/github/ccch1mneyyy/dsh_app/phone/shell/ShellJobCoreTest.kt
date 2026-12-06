@@ -263,8 +263,13 @@ class ShellJobCoreTest {
         try {
             assertEquals("invalidArguments", core.start("../bad", "command", 1000)["errorCode"])
             assertEquals("invalidCommand", core.start("job", "\u0000", 1000)["errorCode"])
-            assertEquals("invalidTimeout", core.start("job", "command", 60_001)["errorCode"])
             assertEquals(0, launches.get())
+            // A timeout past the configured ceiling is no longer invalid: it is clamped and runs.
+            val clamped = core.start("job2", "command", 60_001, ShellLimits(maxTimeoutMs = 60_000))
+            assertNull(clamped["errorCode"])
+            val notices = (clamped["limits"] as List<*>).filterIsInstance<String>()
+            assertTrue(notices.any { it.contains("60001") && it.contains("60000") })
+            assertEquals(1, launches.get())
         } finally { core.destroy() }
     }
 
