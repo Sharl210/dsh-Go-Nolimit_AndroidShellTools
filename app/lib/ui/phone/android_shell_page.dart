@@ -195,8 +195,8 @@ class _AndroidShellPageState extends ConsumerState<AndroidShellPage> {
   Future<void> _resetRules() => _run(_channel.resetDangerousRules);
 
   Future<void> _editLimits() async {
-    final command = TextEditingController(text: '${_status.limits['maxCommandBytes'] ?? 20 * 1024}');
-    final timeout = TextEditingController(text: '${_status.limits['maxTimeoutMs'] ?? 60000}');
+    final command = TextEditingController(text: '${_status.limits['maxCommandBytes'] ?? 40 * 1024}');
+    final timeout = TextEditingController(text: '${_status.limits['maxTimeoutMs'] ?? 240000}');
     final output = TextEditingController(text: '${_status.limits['maxOutputBytes'] ?? 65536}');
     final value = await showDialog<List<int>>(
       context: context,
@@ -430,7 +430,7 @@ class _AndroidShellPageState extends ConsumerState<AndroidShellPage> {
                   ListPageRow(
                     key: const ValueKey('android-shell-limits'),
                     title: l10n.androidShellLimits(timeout ~/ 1000, output),
-                    subtitle: l10n.androidShellMaxCommandBytes(_status.limits['maxCommandBytes'] ?? 20480),
+                    subtitle: l10n.androidShellMaxCommandBytes(_status.limits['maxCommandBytes'] ?? 40960),
                     titleMaxLines: 3,
                     subtitleMaxLines: 2,
                     onTap: canSetup ? () => unawaited(_editLimits()) : null,

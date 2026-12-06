@@ -24,6 +24,7 @@ class PhoneAndroidShellTest {
         var onConfirm: (ConfirmRequest) -> Unit = {}
         var afterConfirm: () -> Unit = {}
         var result: Map<String, Any?> = receipt()
+        var shellLimits = ShellLimits()
         var executorCalls = 0
         var dispatches = 0
         var capturedOwner: Long? = null
@@ -51,6 +52,7 @@ class PhoneAndroidShellTest {
             override fun policies() = this@Fixture.policies
             override fun isLocked() = locked
             override fun androidShell() = executor.takeIf { backendAvailable }
+            override fun androidShellLimits() = shellLimits
             override fun gate() = if (!gateAvailable) null else object : UserGate {
                 override fun confirm(request: ConfirmRequest): Decision {
                     asks += request
@@ -76,16 +78,40 @@ class PhoneAndroidShellTest {
         override fun close() { core.worker.shutdown() }
     }
 
-    private fun parse(command: Any?, extra: Map<String, Any?> = emptyMap(), limit: Int = ShellProtocol.MAX_COMMAND_BYTES) =
-        PhoneAndroidShell.parse(Args(mapOf("command" to command) + extra), ShellLimits(maxCommandBytes = limit))
+    private fun parse(command: Any?, extra: Map<String, Any?> = emptyMap(), limit: Int = ShellProtocol.DEFAULT_COMMAND_BYTES,
+                      timeoutLimit: Long = ShellProtocol.DEFAULT_TIMEOUT_MS) =
+        PhoneAndroidShell.parse(Args(mapOf("command" to command) + extra),
+            ShellLimits(maxCommandBytes = limit, maxTimeoutMs = timeoutLimit))
 
-    @Test fun parserPreservesTheEntireCommandAndUsesBoundedDefaultTimeout() {
+    @Test fun parserPreservesTheEntireCommandAndUsesTheDefaultTimeout() {
         val command = " \tprintf '%s\n' 'a;b'\r\nprintf done\n "
         val request = checkNotNull(parse(command))
         assertEquals(command, request.command)
-        assertEquals(30_000L, request.timeoutMs)
+        assertEquals(240_000L, request.timeoutMs)
         assertEquals(100L, checkNotNull(parse("id", mapOf("timeout_ms" to 100))).timeoutMs)
         assertEquals(60_000L, checkNotNull(parse("id", mapOf("timeout_ms" to 60_000L))).timeoutMs)
+    }
+
+    @Test fun timeoutAboveTheCeilingIsClampedAndReportedRatherThanRefused() {
+        val request = checkNotNull(parse("id", mapOf("timeout_ms" to 120_000L), timeoutLimit = 60_000L))
+        assertEquals(60_000L, request.timeoutMs)
+        assertEquals(1, request.notices.size)
+        assertTrue(request.notices.single().contains("120000"))
+        assertTrue(request.notices.single().contains("60000"))
+        // At or under the ceiling nothing is reported.
+        assertTrue(checkNotNull(parse("id", mapOf("timeout_ms" to 60_000L), timeoutLimit = 60_000L)).notices.isEmpty())
+        // A timeout above the default but within an enlarged ceiling is honored verbatim.
+        assertEquals(120_000L, checkNotNull(parse("id", mapOf("timeout_ms" to 120_000L), timeoutLimit = 600_000L)).timeoutMs)
+    }
+
+    @Test fun oversizedOrOverlongInputIsReportedInsteadOfRejected() {
+        val over = "x".repeat(4097)
+        val request = checkNotNull(parse(over, limit = 4096))
+        assertEquals(over, request.command)
+        assertTrue(request.notices.single().contains("4097"))
+        assertTrue(checkNotNull(parse("x".repeat(4096), limit = 4096)).notices.isEmpty())
+        // A user ceiling larger than any default is accepted as entered.
+        assertTrue(checkNotNull(parse("x".repeat(100_000), limit = 200_000)).notices.isEmpty())
     }
 
     @Test fun commandRequiresARealNonblankStringAndOnlyDocumentedKeys() {
@@ -96,27 +122,34 @@ class PhoneAndroidShellTest {
             assertNull("must reject extra key $key", parse("id", mapOf(key to null)))
     }
 
-    @Test fun timeoutRequiresAnActualIntegerWithinTheInclusiveRange() {
+    @Test fun nonNumericTimeoutIsStillRejectedAndNonPositiveOnesFallBack() {
+        // Only values that are not integers at all remain a parse failure.
         for (timeout in listOf(null, true, "100", "[100]", " 100 ", 100.0, 100.5,
-                Double.NaN, Double.POSITIVE_INFINITY, 99, 60_001, -1, 0, Long.MAX_VALUE))
+                Double.NaN, Double.POSITIVE_INFINITY))
             assertNull("must reject timeout=$timeout", parse("id", mapOf("timeout_ms" to timeout)))
+        // Zero and negatives are budgets the caller got wrong, not syntax errors.
+        for (timeout in listOf(-1, 0)) {
+            val request = checkNotNull(parse("id", mapOf("timeout_ms" to timeout)))
+            assertEquals(240_000L, request.timeoutMs)
+            assertEquals(1, request.notices.size)
+        }
     }
 
     @Test fun commandLimitCountsUtf8BytesRatherThanUtf16Characters() {
-        // The configured limit is a byte budget: 20 KiB by default, caller-overridable.
-        val limit = ShellProtocol.MAX_COMMAND_BYTES
-        assertEquals(20 * 1024, limit)
+        // The configured limit is a byte budget: 40 KiB by default, caller-overridable.
+        val limit = ShellProtocol.DEFAULT_COMMAND_BYTES
+        assertEquals(40 * 1024, limit)
         assertNotNull(parse("x".repeat(limit)))
-        assertNull(parse("x".repeat(limit + 1)))
-        // Two bytes per character: the limit counts UTF-8 bytes, not UTF-16 units.
-        assertNotNull(parse("\u00e9".repeat(limit / 2)))
-        assertNull(parse("\u00e9".repeat(limit / 2) + "x"))
+        assertNotNull(parse("x".repeat(limit + 1)))
+        // Two bytes per character: the budget counts UTF-8 bytes, not UTF-16 units.
+        assertTrue(checkNotNull(parse("\u00e9".repeat(limit / 2))).notices.isEmpty())
+        assertTrue(checkNotNull(parse("\u00e9".repeat(limit / 2) + "x")).notices.isNotEmpty())
         val emoji = "\ud83d\ude00"
-        assertNotNull(parse(emoji.repeat(limit / 4)))
-        assertNull(parse(emoji.repeat(limit / 4) + "x"))
-        // A lower configured ceiling wins over the default.
-        assertNull(parse("x".repeat(2049), limit = 2048))
-        assertNotNull(parse("x".repeat(2048), limit = 2048))
+        assertTrue(checkNotNull(parse(emoji.repeat(limit / 4))).notices.isEmpty())
+        assertTrue(checkNotNull(parse(emoji.repeat(limit / 4) + "x")).notices.isNotEmpty())
+        // A lower configured ceiling is measured in bytes and still only reported.
+        assertTrue(checkNotNull(parse("x".repeat(2049), limit = 2048)).notices.isNotEmpty())
+        assertTrue(checkNotNull(parse("x".repeat(2048), limit = 2048)).notices.isEmpty())
     }
 
     @Test fun hiddenControlAndBidiCharactersCannotChangeWhatThePersonApproves() {
@@ -136,6 +169,31 @@ class PhoneAndroidShellTest {
             }
             assertEquals(0, f.executorCalls)
             assertTrue(f.asks.isEmpty())
+        }
+    }
+
+    @Test fun defaultTimeoutIsFourMinutes() {
+        Fixture().use { f ->
+            val out = f.call()
+            assertFalse(out.isError)
+            assertEquals(240_000L, f.capturedTimeout)
+            // Nothing was adjusted, so no downgrade line is attached.
+            assertFalse(out.text.contains("超出当前上限"))
+            assertFalse(out.text.contains("timeout_ms="))
+        }
+    }
+
+    @Test fun aTimeoutAboveTheCeilingRunsAnywayAndReportsTheClamp() {
+        Fixture().use { f ->
+            f.shellLimits = ShellLimits(maxTimeoutMs = 60_000)
+            val out = f.call(extra = mapOf("timeout_ms" to 120_000))
+            assertFalse(out.isError)
+            assertEquals(1, f.dispatches)
+            // The command ran with the ceiling rather than being refused.
+            assertEquals(60_000L, f.capturedTimeout)
+            assertTrue(out.text.contains("120000"))
+            assertTrue(out.text.contains("60000"))
+            assertTrue(out.text.contains("已按 60000 执行"))
         }
     }
 

@@ -87,6 +87,33 @@ class ShellJobCoreTest {
         } finally { core.destroy() }
     }
 
+    @Test fun outputBudgetAboveTheFrameIsCappedAndReported() {
+        val child = Child(ByteArray(50_000) { 65 })
+        val core = ShellJobCore { _, _ -> child }
+        try {
+            val limits = ShellLimits(maxOutputBytes = 10_000_000)
+            core.start("job", "command", 2000, limits, frameBytes = 16_384)
+            val result = finished(core)
+            assertEquals(16_384, (result["stdout"] as String).toByteArray(Charsets.UTF_8).size)
+            assertEquals(true, result["truncated"])
+            val notices = (result["limits"] as List<*>).filterIsInstance<String>()
+            assertEquals(1, notices.size)
+            assertTrue(notices.single().contains("16384"))
+        } finally { core.destroy() }
+    }
+
+    @Test fun timeoutAboveTheCeilingStillRunsAndIsReported() {
+        val child = Child("ok".toByteArray())
+        val core = ShellJobCore { _, _ -> child }
+        try {
+            core.start("job", "command", 500_000, ShellLimits(maxTimeoutMs = 240_000))
+            val result = finished(core)
+            assertEquals("ok", result["stdout"])
+            val notices = (result["limits"] as List<*>).filterIsInstance<String>()
+            assertTrue(notices.any { it.contains("500000") && it.contains("240000") })
+        } finally { core.destroy() }
+    }
+
     @Test fun onlyOneOwnedJobAtATime() {
         val child = Child(waitUntilKilled = true)
         val core = ShellJobCore { _, _ -> child }

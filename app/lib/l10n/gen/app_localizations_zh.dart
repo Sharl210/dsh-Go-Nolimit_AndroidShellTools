@@ -1945,17 +1945,17 @@ class L10nZh extends L10n {
   String get androidShellLimitsTitle => '执行限制';
 
   @override
-  String get androidShellLimitCommandLabel => '命令最大字节数';
+  String get androidShellLimitCommandLabel => '命令字节上限';
 
   @override
   String get androidShellLimitTimeoutLabel => '超时毫秒数';
 
   @override
-  String get androidShellLimitOutputLabel => '输出最大字节数';
+  String get androidShellLimitOutputLabel => '输出字节上限';
 
   @override
   String androidShellMaxCommandBytes(int bytes) {
-    return '单条命令最多 $bytes 字节';
+    return '单条命令按 $bytes 字节计上限';
   }
 
   @override

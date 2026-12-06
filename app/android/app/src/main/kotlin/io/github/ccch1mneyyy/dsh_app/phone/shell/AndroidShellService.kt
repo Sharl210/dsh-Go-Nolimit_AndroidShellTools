@@ -13,7 +13,7 @@ import java.io.FileOutputStream
 import java.util.UUID
 import kotlin.system.exitProcess
 
-internal class ShellHost(classpath: String) {
+internal class ShellHost(classpath: String, private val frameBytes: Int = ShellProtocol.ADB_FRAME_BYTES) {
     private val instance = UUID.randomUUID().toString()
     private val core = ShellJobCore { command, timeout -> AndroidShellProcess(command, timeout, classpath) }
     fun handle(request: Bundle): Bundle {
@@ -25,9 +25,10 @@ internal class ShellHost(classpath: String) {
         else when (op) {
             "start" -> if (request.getInt("uid", -1) != Process.myUid()) ShellProtocol.failure("identityChanged")
                 else core.start(request.getString("jobId").orEmpty(), request.getString("command").orEmpty(), request.getLong("timeoutMs", 0),
-                    ShellLimits(request.getInt("maxCommandBytes", ShellProtocol.MAX_COMMAND_BYTES),
-                        request.getLong("maxTimeoutMs", ShellProtocol.MAX_TIMEOUT_MS),
-                        request.getInt("maxOutputBytes", ShellProtocol.MAX_OUTPUT_BYTES)))
+                    ShellLimits(request.getInt("maxCommandBytes", ShellProtocol.DEFAULT_COMMAND_BYTES),
+                        request.getLong("maxTimeoutMs", ShellProtocol.DEFAULT_TIMEOUT_MS),
+                        request.getInt("maxOutputBytes", ShellProtocol.MAX_OUTPUT_BYTES)),
+                    frameBytes)
             "poll" -> core.poll(request.getString("jobId").orEmpty())
             "cancel" -> core.cancel(request.getString("jobId").orEmpty())
             "destroy" -> { core.destroy(); mapOf("ok" to true) }
@@ -76,7 +77,10 @@ interface IAndroidShell : IInterface {
 @androidx.annotation.Keep
 class AndroidShellService(context: Context) : IAndroidShell.Stub() {
     private val appUid = context.applicationInfo.uid
-    private val host = ShellHost((listOf(context.applicationInfo.sourceDir) + context.applicationInfo.splitSourceDirs.orEmpty()).joinToString(":"))
+    // Shizuku replies cross a Binder transaction, so that ceiling applies here, not the stream one.
+    private val host = ShellHost(
+        (listOf(context.applicationInfo.sourceDir) + context.applicationInfo.splitSourceDirs.orEmpty()).joinToString(":"),
+        ShellProtocol.BINDER_FRAME_BYTES)
     private fun checkCaller() {
         val caller = Binder.getCallingUid()
         if (caller != appUid && caller != Process.myUid()) throw SecurityException("identityChanged")

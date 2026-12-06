@@ -157,8 +157,8 @@ class AndroidShellController(context: Context, private val onChanged: () -> Unit
         confirm: (backend: String, uid: Int) -> Decision,
     ): Map<String, Any?> {
         val limits = policy.limits()
-        ShellProtocol.commandError(command, limits.maxCommandBytes)?.let { return ShellProtocol.failure(it) }
-        ShellProtocol.timeoutError(timeoutMs, limits.maxTimeoutMs)?.let { return ShellProtocol.failure(it) }
+        ShellProtocol.commandError(command)?.let { return ShellProtocol.failure(it) }
+        val (bounded, timeoutNotice) = ShellProtocol.clampTimeout(timeoutMs, limits.maxTimeoutMs)
         val lease = synchronized(guard) {
             if (!enabled) return ShellProtocol.failure("disabled")
             if (setupBusy || active != null) return ShellProtocol.failure("busy")
@@ -183,7 +183,7 @@ class AndroidShellController(context: Context, private val onChanged: () -> Unit
                 }
                 if (!wanted()) return result(lease, ShellProtocol.failure("cancelled"))
                 lease.sent = true
-                return result(lease, executeRoot(command, timeoutMs, ::wanted))
+                return result(lease, withNotice(executeRoot(command, bounded, ::wanted), timeoutNotice))
             }
             val connection = connection(lease.backend, null, ::wanted)
             val link = connection.link ?: return result(lease, ShellProtocol.failure(connection.errorCode ?: "connectFailed"))
@@ -196,7 +196,7 @@ class AndroidShellController(context: Context, private val onChanged: () -> Unit
             if (!wanted()) return result(lease, ShellProtocol.failure("cancelled"))
             PhoneAndroidShell.confirmationError(decision)?.let { return result(lease, ShellProtocol.failure(it)) }
             var response = link.call(mapOf("op" to "start", "jobId" to lease.id,
-                "command" to command, "timeoutMs" to timeoutMs, "uid" to link.uid,
+                "command" to command, "timeoutMs" to bounded, "uid" to link.uid,
                 "maxCommandBytes" to limits.maxCommandBytes, "maxTimeoutMs" to limits.maxTimeoutMs,
                 "maxOutputBytes" to limits.maxOutputBytes)) {
                 wanted() && synchronized(guard) {
@@ -204,7 +204,7 @@ class AndroidShellController(context: Context, private val onChanged: () -> Unit
                     else { lease.sent = true; true }
                 }
             }
-            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs + 2_000)
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(bounded + 2_000)
             var stopSent = false
             while (response["jobId"] == lease.id && response["done"] != true) {
                 if (!wanted() && !stopSent) {
@@ -222,7 +222,7 @@ class AndroidShellController(context: Context, private val onChanged: () -> Unit
                 response = link.call(mapOf("op" to "poll", "jobId" to lease.id))
             }
             if (response["errorCode"] == "outputIncomplete") link.close()
-            return result(lease, response)
+            return result(lease, withNotice(response, timeoutNotice))
         } catch (_: Exception) {
             val mayHaveStarted = synchronized(guard) { lease.cancelled = true; lease.sent }
             lease.link?.close()
@@ -232,6 +232,13 @@ class AndroidShellController(context: Context, private val onChanged: () -> Unit
             if (restoreInterrupt) Thread.currentThread().interrupt()
             onChanged()
         }
+    }
+
+    /** A downgraded field travels with the result so the caller can re-read the real ceiling. */
+    private fun withNotice(values: Map<String, Any?>, notice: String?): Map<String, Any?> {
+        if (notice == null) return values
+        val existing = (values["limits"] as? List<*>)?.filterIsInstance<String>().orEmpty()
+        return values + ("limits" to existing + notice)
     }
 
     private fun result(lease: Lease, values: Map<String, Any?>): Map<String, Any?> =

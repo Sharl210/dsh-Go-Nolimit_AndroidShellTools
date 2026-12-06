@@ -83,10 +83,10 @@
   "androidShellErrorStopFailed": "未确认已停止，请刷新状态并重试停止。",
   "androidShellErrorUnknown": "未能确认操作结果。先核实结果；已派发的命令不要自动重试。",
   "androidShellLimitsTitle": "执行限制",
-  "androidShellLimitCommandLabel": "命令最大字节数",
+  "androidShellLimitCommandLabel": "命令字节上限",
   "androidShellLimitTimeoutLabel": "超时毫秒数",
-  "androidShellLimitOutputLabel": "输出最大字节数",
-  "androidShellMaxCommandBytes": "单条命令最多 {bytes} 字节",
+  "androidShellLimitOutputLabel": "输出字节上限",
+  "androidShellMaxCommandBytes": "单条命令按 {bytes} 字节计上限",
   "@androidShellMaxCommandBytes": {
     "placeholders": {"bytes": {"type": "int"}}
   },

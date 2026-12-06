@@ -11,30 +11,45 @@ fun interface PhoneShellExecutor {
 
 /** A separate grant: UI app/task waivers deliberately have no effect here. */
 object PhoneAndroidShell {
-    /** The chat entry falls back to the same byte budget the limits page edits. */
-    const val MAX_COMMAND_BYTES = ShellProtocol.MAX_COMMAND_BYTES
-    const val DEFAULT_TIMEOUT_MS = 30_000L
-    const val MAX_TIMEOUT_MS = 60_000L
+    const val DEFAULT_TIMEOUT_MS = ShellProtocol.DEFAULT_TIMEOUT_MS
 
     /** 本轮允许 key for shell commands (they have no target app). */
     const val GRANT = "android-shell"
-    data class Request(val command: String, val timeoutMs: Long)
 
+    /**
+     * A parsed command plus the adjustments applied to it.
+     *
+     * [notices] is always reported back to the caller, so a downgraded field is visible in the
+     * result instead of turning the whole command into an error.
+     */
+    data class Request(val command: String, val timeoutMs: Long, val notices: List<String> = emptyList())
+
+    /**
+     * Only the command itself is validated. A timeout or byte ceiling outside the configured
+     * range is clamped and reported, never rejected: those are budgets, not syntax.
+     */
     fun parse(args: Args, limits: ShellLimits = ShellLimits()): Request? {
         if (!ShellLimits.valid(limits) || !args.onlyKeys("command", "timeout_ms")) return null
         val command = args.strictText("command") ?: return null
-        if (!validCommand(command, limits.maxCommandBytes)) return null
-        val timeout = if (args.provided("timeout_ms")) args.strictInt("timeout_ms")?.toLong() ?: return null
-            else minOf(DEFAULT_TIMEOUT_MS, limits.maxTimeoutMs)
-        if (timeout !in 100L..limits.maxTimeoutMs) return null
-        return Request(command, timeout)
+        if (!validCommand(command)) return null
+        val notices = mutableListOf<String>()
+        val commandBytes = command.toByteArray(Charsets.UTF_8).size
+        if (commandBytes > limits.maxCommandBytes) {
+            notices += "command 有 $commandBytes 字节，超过当前上限 ${limits.maxCommandBytes}，已照常执行。" + // l10n:keep agent tool result
+                "下次可把上限调高（设置项 maxCommandBytes），或拆成多条命令。" // l10n:keep agent tool result
+        }
+        val requested = if (args.provided("timeout_ms")) args.strictInt("timeout_ms")?.toLong() ?: return null
+            else DEFAULT_TIMEOUT_MS
+        val (timeout, notice) = ShellProtocol.clampTimeout(requested, limits.maxTimeoutMs)
+        if (notice != null) notices += notice
+        return Request(command, timeout, notices)
     }
 
-    fun validCommand(command: String, maxBytes: Int = MAX_COMMAND_BYTES): Boolean = command.isNotBlank() &&
-        command.toByteArray(Charsets.UTF_8).size <= maxBytes && command.none {
-            (it.code < 32 && it !in "\n\r\t") || it.code in 0x7f..0x9f ||
-                it.code == 0x061c || it.code in 0x200e..0x200f || it.code in 0x202a..0x202e || it.code in 0x2066..0x2069
-        }
+    /** Blank and hidden control characters are refused; length is the user's own budget. */
+    fun validCommand(command: String): Boolean = command.isNotBlank() && command.none {
+        (it.code < 32 && it !in "\n\r\t") || it.code in 0x7f..0x9f ||
+            it.code == 0x061c || it.code in 0x200e..0x200f || it.code in 0x202a..0x202e || it.code in 0x2066..0x2069
+    }
 
     fun failure(code: String): Map<String, Any?> = linkedMapOf(
         "started" to false, "backend" to null, "uid" to null, "exitCode" to null,
@@ -77,7 +92,12 @@ object PhoneAndroidShell {
                 if (live()) decision else Decision.STOP
             }
         }
-        return if (result["errorCode"] == "confirmationTimeout")
-            result + ("message" to "用户未回应确认卡；命令没有执行。") else result // l10n:keep agent tool result
+        val reported = if (result["errorCode"] == "confirmationTimeout")
+            result + ("message" to "用户未回应确认卡；命令没有执行。") // l10n:keep agent tool result
+        else result
+        if (request.notices.isEmpty()) return reported
+        // Downgraded values travel with the result instead of failing the command.
+        val existing = (reported["limits"] as? List<*>)?.filterIsInstance<String>().orEmpty()
+        return reported + ("limits" to existing + request.notices)
     }
 }

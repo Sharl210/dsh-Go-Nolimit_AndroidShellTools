@@ -3725,7 +3725,7 @@ abstract class L10n {
   /// No description provided for @androidShellMaxCommandBytes.
   ///
   /// In zh, this message translates to:
-  /// **'单条命令最多 {bytes} 字节'**
+  /// **'单条命令按 {bytes} 字节计上限'**
   String androidShellMaxCommandBytes(int bytes);
 
   /// No description provided for @androidShellAskEveryTime.

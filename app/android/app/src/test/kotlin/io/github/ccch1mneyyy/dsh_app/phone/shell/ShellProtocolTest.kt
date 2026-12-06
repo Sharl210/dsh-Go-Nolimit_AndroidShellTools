@@ -9,34 +9,56 @@ class ShellProtocolTest {
         assertEquals("invalidCommand", ShellProtocol.commandError(" \t\n"))
     }
 
-    @Test fun utf8ByteLimitNotCharacterLimit() {
-        val limit = ShellProtocol.MAX_COMMAND_BYTES
-        assertNull(ShellProtocol.commandError("a".repeat(limit)))
-        assertEquals("commandTooLong", ShellProtocol.commandError("a".repeat(limit + 1)))
-        // Three bytes per character.
-        assertNull(ShellProtocol.commandError("\u4e2d".repeat(limit / 3)))
-        assertEquals("commandTooLong", ShellProtocol.commandError("\u4e2d".repeat(limit / 3 + 1)))
+    @Test fun lengthIsNeverARejection() {
+        // A command longer than any ceiling still runs; the ceiling is a reported budget.
+        assertNull(ShellProtocol.commandError("a".repeat(200_000)))
+        assertNull(ShellProtocol.commandError("\u4e2d".repeat(100_000)))
     }
 
     @Test fun nulAndInvisibleControlsAreRejected() {
         for (code in (0..31) + (127..159) + (0x202a..0x202e) + (0x2066..0x2069) + listOf(0x061c, 0x200e, 0x200f)) {
             if (code in listOf(9, 10, 13)) continue
-            assertEquals("code "+code, "invalidCommand", ShellProtocol.commandError("echo " + code.toChar()))
+            assertEquals("code " + code, "invalidCommand", ShellProtocol.commandError("echo " + code.toChar()))
         }
     }
 
     @Test fun newlinesTabsAndShellMetacharactersArePreserved() {
-        assertNull(ShellProtocol.commandError("printf 'x';\n\techo y\r\n"))
+        assertNull(ShellProtocol.commandError("printf " + "'x';" + "\n\techo y\r\n"))
         assertNull(ShellProtocol.commandError("echo \u4e2d\u6587 && (true | cat)"))
     }
 
-    @Test fun timeoutHasHardLimits() {
-        assertEquals("invalidTimeout", ShellProtocol.timeoutError(99))
-        assertNull(ShellProtocol.timeoutError(100))
-        assertNull(ShellProtocol.timeoutError(30_000))
-        assertNull(ShellProtocol.timeoutError(60_000))
-        assertEquals("invalidTimeout", ShellProtocol.timeoutError(60_001))
-        assertEquals("invalidTimeout", ShellProtocol.timeoutError(Long.MAX_VALUE))
+    @Test fun timeoutOutsideTheCeilingIsClampedNotRefused() {
+        assertEquals(60_000L to null, ShellProtocol.clampTimeout(60_000, 60_000))
+        assertEquals(100L to null, ShellProtocol.clampTimeout(100, 60_000))
+        val (clamped, notice) = ShellProtocol.clampTimeout(120_000, 60_000)
+        assertEquals(60_000L, clamped)
+        assertNotNull(notice)
+        assertTrue(checkNotNull(notice).contains("120000"))
+        // A larger ceiling is honored as entered.
+        assertEquals(600_000L to null, ShellProtocol.clampTimeout(600_000, 600_000))
+        // A non-positive request falls back to the default with a notice.
+        val (fallback, fallbackNotice) = ShellProtocol.clampTimeout(0, 60_000)
+        assertEquals(ShellProtocol.DEFAULT_TIMEOUT_MS, fallback)
+        assertNotNull(fallbackNotice)
+    }
+
+    @Test fun outputBudgetIsCappedByTheTransportNotByTheUser() {
+        assertEquals(64 * 1024 to null, ShellProtocol.clampOutput(64 * 1024, 8 * 1024 * 1024))
+        val (capped, notice) = ShellProtocol.clampOutput(64 * 1024 * 1024, ShellProtocol.BINDER_FRAME_BYTES)
+        assertEquals(ShellProtocol.BINDER_FRAME_BYTES, capped)
+        assertNotNull(notice)
+        // ADB frames carry far more than a Binder transaction does.
+        assertTrue(ShellProtocol.ADB_FRAME_BYTES > ShellProtocol.BINDER_FRAME_BYTES)
+        assertEquals(ShellProtocol.ADB_FRAME_BYTES, ShellProtocol.frameBytes("adb"))
+        assertEquals(ShellProtocol.BINDER_FRAME_BYTES, ShellProtocol.frameBytes("shizuku"))
+    }
+
+    @Test fun configuredLimitsAcceptAnyPositiveValue() {
+        assertTrue(ShellLimits.valid(ShellLimits(1, 1, 1)))
+        assertTrue(ShellLimits.valid(ShellLimits(10_000_000, 86_400_000, 10_000_000)))
+        assertFalse(ShellLimits.valid(ShellLimits(0, 1000, 1024)))
+        assertFalse(ShellLimits.valid(ShellLimits(1024, 0, 1024)))
+        assertFalse(ShellLimits.valid(ShellLimits(1024, 1000, 0)))
     }
 
     @Test fun actualUidMustMatchExplicitBackend() {

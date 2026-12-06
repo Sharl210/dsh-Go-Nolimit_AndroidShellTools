@@ -2040,17 +2040,17 @@ class L10nEn extends L10n {
   String get androidShellLimitsTitle => 'Execution limits';
 
   @override
-  String get androidShellLimitCommandLabel => 'Maximum command bytes';
+  String get androidShellLimitCommandLabel => 'Command byte ceiling';
 
   @override
   String get androidShellLimitTimeoutLabel => 'Timeout in milliseconds';
 
   @override
-  String get androidShellLimitOutputLabel => 'Maximum output bytes';
+  String get androidShellLimitOutputLabel => 'Output byte ceiling';
 
   @override
   String androidShellMaxCommandBytes(int bytes) {
-    return 'Up to $bytes bytes per command';
+    return 'Commands are measured against $bytes bytes';
   }
 
   @override

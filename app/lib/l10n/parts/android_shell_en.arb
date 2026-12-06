@@ -83,10 +83,10 @@
   "androidShellErrorStopFailed": "Stopping was not confirmed. Refresh the status and retry stopping.",
   "androidShellErrorUnknown": "The outcome could not be confirmed. Verify it first; never automatically retry a dispatched command.",
   "androidShellLimitsTitle": "Execution limits",
-  "androidShellLimitCommandLabel": "Maximum command bytes",
+  "androidShellLimitCommandLabel": "Command byte ceiling",
   "androidShellLimitTimeoutLabel": "Timeout in milliseconds",
-  "androidShellLimitOutputLabel": "Maximum output bytes",
-  "androidShellMaxCommandBytes": "Up to {bytes} bytes per command",
+  "androidShellLimitOutputLabel": "Output byte ceiling",
+  "androidShellMaxCommandBytes": "Commands are measured against {bytes} bytes",
   "@androidShellMaxCommandBytes": {
     "placeholders": {"bytes": {"type": "int"}}
   },

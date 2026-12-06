@@ -40,8 +40,13 @@ internal class RootShellBackend {
 
     fun execute(command: String, timeoutMs: Long, limits: ShellLimits, wanted: () -> Boolean): Map<String, Any?> {
         if (!connected || !wanted()) return failure("notConnected")
-        if (!ShellLimits.valid(limits) || ShellProtocol.commandError(command, limits.maxCommandBytes) != null ||
-            ShellProtocol.timeoutError(timeoutMs, limits.maxTimeoutMs) != null) return failure("invalidArguments")
+        if (!ShellLimits.valid(limits) || ShellProtocol.commandError(command) != null) return failure("invalidArguments")
+        val (bounded, notice) = ShellProtocol.clampTimeout(timeoutMs, limits.maxTimeoutMs)
+        val notices = buildList {
+            if (command.toByteArray(Charsets.UTF_8).size > limits.maxCommandBytes) add(
+                "command 超过当前上限 ${limits.maxCommandBytes}，已照常执行。") // l10n:keep agent tool result
+            notice?.let(::add)
+        }
         return try {
             val child = ProcessBuilder("su", "-c", command).start()
             process = child
@@ -62,7 +67,7 @@ internal class RootShellBackend {
             }, "dsh-root-output").apply { isDaemon = true; start() }
             val outThread = drain(child.inputStream, out)
             val errThread = drain(child.errorStream, err)
-            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(bounded)
             while (child.isAlive && wanted() && System.nanoTime() < deadline) Thread.sleep(20)
             val cancelled = !wanted()
             val timedOut = child.isAlive && !cancelled
@@ -78,8 +83,8 @@ internal class RootShellBackend {
             mapOf("ok" to (code == null && child.exitValue() == 0), "started" to true, "backend" to "root", "uid" to 0,
                 "exitCode" to child.exitValue(), "stdout" to stdout, "stderr" to stderr,
                 "timedOut" to timedOut, "cancelled" to cancelled, "truncated" to (truncated.get() != 0),
-                "errorCode" to errorCode)
-        } catch (_: Exception) { failure("transportLost", true) }
+                "errorCode" to errorCode, "limits" to notices)
+        } catch (_: Exception) { failure("transportLost", true, notices) }
     }
 
     fun disconnect() {
@@ -89,7 +94,9 @@ internal class RootShellBackend {
         process = null
     }
 
-    private fun failure(code: String, started: Boolean = false) = mapOf("ok" to false, "started" to started,
-        "backend" to "root", "uid" to uid, "exitCode" to null, "stdout" to "", "stderr" to "",
-        "timedOut" to (code == "timeout"), "cancelled" to (code == "cancelled"), "truncated" to false, "errorCode" to code)
+    private fun failure(code: String, started: Boolean = false, notices: List<String> = emptyList()) =
+        mapOf("ok" to false, "started" to started,
+            "backend" to "root", "uid" to uid, "exitCode" to null, "stdout" to "", "stderr" to "",
+            "timedOut" to (code == "timeout"), "cancelled" to (code == "cancelled"), "truncated" to false,
+            "errorCode" to code, "limits" to notices)
 }
