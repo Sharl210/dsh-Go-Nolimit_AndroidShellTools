@@ -269,6 +269,9 @@ class ShellJobCoreTest {
             assertNull(clamped["errorCode"])
             val notices = (clamped["limits"] as List<*>).filterIsInstance<String>()
             assertTrue(notices.any { it.contains("60001") && it.contains("60000") })
+            // The job runs on its own thread, so the launch is observed rather than assumed.
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (launches.get() == 0 && System.nanoTime() < deadline) Thread.sleep(5)
             assertEquals(1, launches.get())
         } finally { core.destroy() }
     }
