@@ -4,14 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Official upstream version name, for example 1.7.0
+        description: Official upstream version name, for example 1.7.0 or 1.7.0-run.3
         required: true
-        default: 1.7.0
+        default: 1.7.0-run.3
         type: string
       build_number:
         description: Official upstream Android versionCode
         required: true
-        default: '12060033'
+        default: '12080915'
         type: string
       release_revision:
         description: Optional fork release revision (does not change the APK version)
@@ -20,7 +20,7 @@ on:
       prerelease:
         description: Mark the GitHub Release as prerelease
         required: true
-        default: false
+        default: true
         type: boolean
 
 permissions:
@@ -45,10 +45,22 @@ jobs:
     steps:
       - name: Validate official release version
         run: |
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$BUILD_NUMBER" =~ ^[0-9]+$ ]]
+          # A run/preview track version name carries a pre-release suffix
+          # (1.7.0-run.3); the stable track has none. Both are official.
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$ ]]
+          [[ "$BUILD_NUMBER" =~ ^[0-9]+$ ]]
           [[ -z "$RELEASE_REVISION" || "$RELEASE_REVISION" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]
-          curl -fsSL "https://github.com/ccch1mneyyy/dsh-Go/releases/download/v$VERSION/update.json" |
-            jq -e --arg version "$VERSION+$BUILD_NUMBER" --arg tag "v$VERSION" '.version == $version and .tag == $tag'
+          # The official manifest lives on the channel's own feed: the stable
+          # track under the root, the run/preview track under /run/. Neither is
+          # published as a GitHub release asset, so the feed is the only source.
+          if [[ "$VERSION" == *-run* ]]; then
+            manifest="https://dl.chimneys.ai/run/update.json"
+          else
+            manifest="https://dl.chimneys.ai/update.json"
+          fi
+          curl -fsSL "$manifest" |
+            jq -e --arg version "$VERSION+$BUILD_NUMBER" --arg tag "v$VERSION" \
+              '.version == $version and .tag == $tag'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
@@ -115,26 +127,41 @@ jobs:
         run: |
           # The licensed companion pack is not in the repository and not redistributable
           # here; upstream v1.3.0 makes it mandatory for release unless --no-companion.
-          tooling/build-apk.sh --release -f arm64 --no-companion \
+          # The run/preview track keeps the upstream channel flag: own package
+          # (...dsh_app.run), own app name, own update feed.
+          extra=()
+          case "$VERSION" in *-run*) extra+=(--run) ;; esac
+          tooling/build-apk.sh --release -f arm64 --no-companion "${extra[@]}" \
             --build-name "$VERSION" --build-number "$BUILD_NUMBER"
       - name: Prepare direct Release assets
         run: |
+          # The run track ships under upstream's own file name (dsh-run-…) so the
+          # channel's feed and the fork's release look the same to a person.
+          case "$VERSION" in
+            *-run*) stem="dsh-run-$VERSION" ;;
+            *)      stem="dsh-go-$VERSION" ;;
+          esac
+          echo "ASSET_STEM=$stem" >> "$GITHUB_ENV"
           mkdir -p release-assets
-          cp app/build/app/outputs/flutter-apk/app-arm64-release.apk "release-assets/dsh-go-$VERSION-arm64.apk"
-          (cd release-assets && sha256sum "dsh-go-$VERSION-arm64.apk" > SHA256SUMS)
+          cp app/build/app/outputs/flutter-apk/app-arm64-release.apk "release-assets/$stem-arm64.apk"
+          (cd release-assets && sha256sum "$stem-arm64.apk" > SHA256SUMS)
       - name: Verify Release assets
         run: |
           (cd release-assets && sha256sum -c SHA256SUMS)
-          test -s "release-assets/dsh-go-$VERSION-arm64.apk"
+          test -s "release-assets/$ASSET_STEM-arm64.apk"
       - name: Publish direct APK Release assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="v$VERSION${RELEASE_REVISION:+-$RELEASE_REVISION}"
+          case "$VERSION" in
+            *-run*) title="DSH Run $VERSION Android Shell" ;;
+            *)      title="DSH Go $VERSION Android Shell" ;;
+          esac
           gh release create "$tag" \
-            "release-assets/dsh-go-$VERSION-arm64.apk" \
+            "release-assets/$ASSET_STEM-arm64.apk" \
             release-assets/SHA256SUMS \
             --target "$(git rev-parse HEAD)" \
-            --title "DSH Go $VERSION Android Shell" \
+            --title "$title" \
             --notes "Android Shell fork Release: confirmation policies, editable dangerous rules, configurable limits, and Native Root backend." \
             ${{ inputs.prerelease && '--prerelease' || '' }}
