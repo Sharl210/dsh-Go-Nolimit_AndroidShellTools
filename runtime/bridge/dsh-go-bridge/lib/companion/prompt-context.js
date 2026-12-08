@@ -84,12 +84,24 @@ export function cleanPhoneSession(session) {
   return true;
 }
 
-export function validatePhoneBinding(value) {
-  if (!fields(value, ['sessionId', 'archiveId', 'controlRevision', 'historyAfterSeq']) ||
+export function adoptablePhoneSession(session) {
+  return session.header?.isSeeded === false && session.header.parentSession === undefined &&
+    session.inheritedEventCount === 0 && sequence(session.seq) && typeof session.eventAt === 'function';
+}
+
+export function validatePhoneBinding(value, { allowIfUnowned = false } = {}) {
+  const optional = allowIfUnowned ? ['ifUnowned'] : [];
+  if (!fields(value, ['sessionId', 'archiveId', 'controlRevision', 'historyAfterSeq'], optional) ||
     !contextId(value.sessionId) || !contextId(value.archiveId) ||
-    !sequence(value.controlRevision) || !sequence(value.historyAfterSeq)) throw invalid();
-  return { sessionId: value.sessionId, archiveId: value.archiveId,
-    controlRevision: value.controlRevision, historyAfterSeq: value.historyAfterSeq };
+    !sequence(value.controlRevision) || !sequence(value.historyAfterSeq) ||
+    (value.ifUnowned !== undefined && typeof value.ifUnowned !== 'boolean')) throw invalid();
+  return {
+    sessionId: value.sessionId,
+    archiveId: value.archiveId,
+    controlRevision: value.controlRevision,
+    historyAfterSeq: value.historyAfterSeq,
+    ...(value.ifUnowned === true ? { ifUnowned: true } : {}),
+  };
 }
 
 // The person's persona and names, at whatever length they wrote them.
@@ -163,7 +175,7 @@ export function createCompanionPromptContext({ now = Date.now, instanceId = rand
   const sessions = new Map(), tickets = new WeakMap(), disabledSessions = new WeakSet();
   const phoneArchives = new Map(), phoneRequests = new WeakMap(), retiredPhoneAgents = new WeakSet();
   const usage = createCompanionUsage({ now, instanceId, limits: usageLimits });
-  let closed = false, highWater = 0;
+  let closed = false, highWater = 0, leaseClock = 0, lastElapsed = Math.floor(performance.now());
   const available = () => {
     if (closed) throw new CompanionError(503, 'unavailable', 'Companion context instance was disposed');
   };
@@ -172,6 +184,10 @@ export function createCompanionPromptContext({ now = Date.now, instanceId = rand
     const value = now();
     if (!time(value)) throw new CompanionError(503, 'unavailable', 'Companion clock is unavailable');
     highWater = Math.max(highWater, value);
+    // A wall correction must not pause a prepared request's lifetime.
+    const elapsed = Math.floor(performance.now());
+    leaseClock = Math.max(value, leaseClock + elapsed - lastElapsed);
+    lastElapsed = elapsed;
     return value;
   };
   const changed = () => new CompanionError(409, 'session-unavailable', 'Companion session changed; synchronize again');
@@ -251,9 +267,11 @@ export function createCompanionPromptContext({ now = Date.now, instanceId = rand
     return value;
   }
   const owner = message => message?.source?.kind === 'user' && message.source.principal === undefined;
-  const expired = lease => highWater - lease.at > RECENT_MS;
+  const expired = lease => leaseClock - lease.at > RECENT_MS;
+  const recent = ({ event, observed }, clock) => clock >= event.at && highWater - event.at <= RECENT_MS &&
+    lastElapsed - observed.elapsed <= RECENT_MS - (observed.wall - event.at);
   function prune(value) {
-    usage.expireUnclaimed(value.session, highWater - RECENT_MS);
+    usage.expireUnclaimed(value.session, leaseClock - RECENT_MS);
     for (const map of [value.pending, value.parked]) {
       for (const [id, lease] of map) if (expired(lease)) map.delete(id);
     }
@@ -296,12 +314,51 @@ export function createCompanionPromptContext({ now = Date.now, instanceId = rand
       }
     }
   }
-  function preparePhone(current, phone, { strictPersistence = false } = {}) {
+  const samePhone = (a, b) => a != null && b != null && a.archiveId === b.archiveId &&
+    a.controlRevision === b.controlRevision && a.historyAfterSeq === b.historyAfterSeq;
+  function preparePhone(current, phone, { strictPersistence = false, adopt = false, ifUnowned = false } = {}) {
     if (!phoneSupported(current.agent)) {
       throw new CompanionError(409, 'phone-memory-unsupported', 'This engine does not support request-only phone memory');
     }
     if (current.memoryDisabled) {
       throw new CompanionError(409, 'memory-mode-conflict', 'Automatic recall requires a separate clean companion session');
+    }
+    if (adopt) {
+      if (phoneOwnership?.supported !== true) {
+        throw new CompanionError(409, 'phone-memory-unsupported', 'Persisted phone session ownership is unavailable');
+      }
+      if (!adoptablePhoneSession(current.session)) throw stalePhone();
+      const ownership = { archiveId: phone.archiveId, controlRevision: phone.controlRevision, historyAfterSeq: phone.historyAfterSeq };
+      const persisted = phoneOwnership.read(current.session);
+      if (ifUnowned) {
+        // Automatic legacy adoption claims only an unowned session (or confirms
+        // an idempotent retry of the exact same ownership), never reversing
+        // another phone's explicit rebind or another generation.
+        if (current.phone && !samePhone(current.phone, ownership)) throw stalePhone();
+        if (persisted && !samePhone(persisted, ownership)) throw stalePhone();
+      }
+      const known = phoneArchives.get(phone.archiveId);
+      if (olderPhone(phone, known)) throw stalePhone();
+      if (current.phone?.archiveId === phone.archiveId && olderPhone(phone, current.phone)) throw stalePhone();
+      if (!known && phoneArchives.size >= MAX_SESSIONS) {
+        throw new CompanionError(409, 'limit-reached', 'Companion phone archive limit reached');
+      }
+      if (!samePhone(persisted, ownership)) {
+        phoneOwnership.bind(current.session, ownership, { adopt: true, ifUnowned });
+      }
+      advancePhone(phone, known);
+      if (!samePhone(current.phone, ownership) || current.phoneStale) {
+        if (current.phone) {
+          current.phoneAbort?.abort(stalePhone());
+          current.activeInput = undefined;
+          for (const lease of [...current.pending.values(), ...current.parked.values()]) lease.phoneMemory = undefined;
+        }
+        current.phone = ownership;
+        current.phoneStale = false;
+        current.phoneAbort = new AbortController();
+        invalidate(current);
+      }
+      return;
     }
     if (current.phone && current.phone.archiveId !== phone.archiveId) throw stalePhone();
     // A room that cannot take ownership must not advance the generation and
@@ -348,13 +405,24 @@ export function createCompanionPromptContext({ now = Date.now, instanceId = rand
       preparePhone(current, value, { strictPersistence: true });
       return { sessionId: agent.id, ...current.phone };
     },
-    async flushPhone(agent, { bestEffort = false } = {}) {
+    // Explicitly adopt an existing companion-full session into the current
+    // phone archive, persisting v2 ownership so it survives restarts.
+    rebindPhone(agent, input) {
+      const value = validatePhoneBinding(input, { allowIfUnowned: true });
+      at();
+      if (value.sessionId !== agent.id) throw changed();
+      const current = open(agent);
+      preparePhone(current, value, { strictPersistence: true, adopt: true, ifUnowned: value.ifUnowned === true });
+      return { sessionId: agent.id, ...current.phone };
+    },
+    async flushPhone(agent, { bestEffort = false, expected } = {}) {
       const current = lookup(agent);
       if (!current?.phone || phoneOwnership?.supported !== true) return;
       try {
         await phoneOwnership.flush(current.session, { bestEffort });
       } finally {
-        if (lookup(agent) !== current || current.phoneStale) throw stalePhone();
+        if (lookup(agent) !== current || current.phoneStale ||
+            (expected && !samePhone(current.phone, expected))) throw stalePhone();
       }
     },
     // Called synchronously inside recall's serial bind, before publishing a
@@ -382,7 +450,7 @@ export function createCompanionPromptContext({ now = Date.now, instanceId = rand
     prepare(agent, input, memories = [], lastHumanAt, memoryTicket) {
       const value = validatePromptContext(input);
       if (value.instanceId !== instanceId) throw new CompanionError(409, 'context-restarted', 'Reload companion context capability');
-      at();
+      const clock = at();
       const ticket = tickets.get(memoryTicket ?? capture(agent));
       const current = lookup(agent);
       if (!ticket || ticket.value !== current || value.sessionId !== agent.id) throw changed();
@@ -412,8 +480,17 @@ export function createCompanionPromptContext({ now = Date.now, instanceId = rand
         throw new CompanionError(409, 'device-context-unsupported', 'The engine cannot attach device context to this request');
       }
       if (value.phoneMemory) preparePhone(current, value.phoneMemory);
+      // A discarded request hasn't consumed its interactions. Retain only their ids,
+      // timestamps and first clock observations with the session's bounded receipts.
+      const observations = receipt?.observations ?? value.events.map(event => {
+        for (const prior of current.receipts.values()) {
+          const known = prior.observations.find(item => item.id === event.id && item.at === event.at);
+          if (known) return known;
+        }
+        return { id: event.id, at: event.at, wall: clock, elapsed: lastElapsed };
+      });
       if (!lease && !receipt?.committed) {
-        lease = { at: receipt?.at ?? highWater, events: value.events,
+        lease = { at: receipt?.at ?? leaseClock, events: value.events.map((event, i) => ({ event, observed: observations[i] })),
           memories: !current.memoryDisabled && !current.phone && ticket.epoch === current.memoryEpoch
             ? structuredClone(memories) : [], memoryEpoch: current.memoryEpoch,
           phoneMemory: value.phoneMemory, deviceContext: value.deviceContext &&
@@ -430,7 +507,7 @@ export function createCompanionPromptContext({ now = Date.now, instanceId = rand
           }
           current.profile = value.profile; current.revision++;
         }
-        current.receipts.set(value.requestId, { digest, at: highWater, committed: false });
+        current.receipts.set(value.requestId, { digest, at: leaseClock, observations, committed: false });
       }
       if (time(lastHumanAt) && (current.lastHumanAt === undefined || lastHumanAt > current.lastHumanAt)) {
         current.lastHumanAt = lastHumanAt;
@@ -439,7 +516,7 @@ export function createCompanionPromptContext({ now = Date.now, instanceId = rand
       if (value.phoneMemory && usageSupported(agent)) usage.prepare(current.session, {
         sessionId: value.sessionId, requestId: value.requestId, archiveId: value.phoneMemory.archiveId,
         controlRevision: value.phoneMemory.controlRevision, historyAfterSeq: value.phoneMemory.historyAfterSeq,
-        preparedAt: receipt?.at ?? highWater,
+        preparedAt: receipt?.at ?? leaseClock,
       });
       return { ...describe(current), ...(value.profile ? {
         profileAccepted: JSON.stringify(current.profile) === JSON.stringify(value.profile) } : {}) };
@@ -482,11 +559,15 @@ export function createCompanionPromptContext({ now = Date.now, instanceId = rand
       if (!contextId(message.source.rpcId)) return;
       const pending = current.pending.get(message.source.rpcId) ?? current.parked.get(message.source.rpcId);
       if (!pending) return;
-      for (const event of pending.events) {
-        if (clock < event.at || highWater - event.at > RECENT_MS || current.seen.has(event.id) ||
-          current.events.some(e => e.id === event.id)) continue;
-        current.events.push(event);
+      for (const observation of pending.events) {
+        const { event } = observation;
+        if (!recent(observation, clock) || current.seen.has(event.id) ||
+          current.events.some(prior => prior.event.id === event.id)) continue;
+        current.events.push(observation);
       }
+      // A delayed same-turn steer can carry older interactions. Use the
+      // phone's time and id ordering before keeping the most recent eight.
+      current.events.sort(({ event: a }, { event: b }) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
       current.events = current.events.slice(-8);
       if (!current.memoryDisabled && pending.memoryEpoch === current.memoryEpoch) current.memories = pending.memories;
       if (!current.phoneStale && (pending.phoneMemory || pending.deviceContext)) {
@@ -501,7 +582,7 @@ export function createCompanionPromptContext({ now = Date.now, instanceId = rand
       if (time(committedAt)) current.lastHumanAt = committedAt;
       const requestId = message.source.rpcId;
       const pending = current.pending.get(requestId) ?? current.parked.get(requestId);
-      if (pending) for (const event of pending.events) current.seen.add(event.id);
+      if (pending) for (const { event } of pending.events) current.seen.add(event.id);
       const receipt = current.receipts.get(requestId);
       if (receipt) receipt.committed = true;
       current.pending.delete(requestId); current.parked.delete(requestId);
@@ -606,7 +687,7 @@ export function createCompanionPromptContext({ now = Date.now, instanceId = rand
       if (!current) return '';
       const clock = at();
       refreshMemory(current); prune(current);
-      const events = current.events.filter(e => clock >= e.at && highWater - e.at <= RECENT_MS);
+      const events = current.events.filter(observation => recent(observation, clock)).map(({ event }) => event);
       const memories = current.memoryDisabled || current.currentMemoryEpoch !== current.memoryEpoch ? []
         : current.memories.filter(m => m.expiresAt === null || m.expiresAt > highWater).map(m => m.text);
       if (!events.length && !memories.length && current.idleMinutes === undefined) return '';

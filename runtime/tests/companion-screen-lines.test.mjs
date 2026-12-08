@@ -341,13 +341,13 @@ test('screen RPC uses the existing Agent queue and drops a peer retired during r
   const pending = f.call({ kind: 'companion-screen-line', ...line(f.agent.id) });
   await reached.promise;
   await f.owner.dispose(); releaseResolve.resolve();
-  assert.deepEqual(await pending, { accepted: true });
+  await assert.rejects(pending, error => error.code === 'companion/screen-line-dropped');
   assert.equal(screenEvents(f.agent.session).length, 1);
   assert.deepEqual(f.prompts, []);
   assert.equal(f.requests.length, 0);
 });
 
-test('a replaced Agent cannot receive a screen line even when its connected peer receives a handled receipt', options, async t => {
+test('a connected peer can replay a screen line after its resolved Agent was replaced', options, async t => {
   const reached = Promise.withResolvers(), release = Promise.withResolvers();
   let held = false;
   const f = await rpcFixture(t, { resolveAgent: async (_id, { agent }) => {
@@ -369,9 +369,14 @@ test('a replaced Agent cannot receive a screen line even when its connected peer
   assert.equal(f.ctx.agents.get(pending.sessionId), resumed.agent);
   assert.equal(f.owner.signal.aborted, false);
   release.resolve();
-  assert.deepEqual(await receipt, { accepted: true });
+  await assert.rejects(receipt, error => error.code === 'companion/screen-line-dropped');
   assert.deepEqual(screenEvents(f.agent.session).map(event => event.data.message.id), [saved.id]);
   assert.deepEqual(screenEvents(resumed.agent.session).map(event => event.data.message.id), [saved.id]);
+  held = false;
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(await f.call({ kind: 'companion-screen-line', ...pending }), { accepted: true });
+  }
+  assert.deepEqual(screenEvents(resumed.agent.session).map(event => event.data.message.id), [saved.id, pending.id]);
   assert.deepEqual(f.prompts, []);
   assert.equal(f.requests.length, 0);
 });
@@ -482,6 +487,62 @@ test('screen detail survives JSONL and cold replay without changing the spoken w
   assert.equal(f.requests.length, 2);
   assert(JSON.stringify(f.requests[1].body.messages).includes(item.saw), 'cold Agent history still supplies the same detail');
   assert.deepEqual(screenEvents(resumed.agent.session)[0].data.message.content, [{ type: 'text', text: item.text }]);
+});
+
+test('an invisible legacy screen line leaves its stable id free for visible words', options, async t => {
+  const f = await rpcFixture(t);
+  const rows = [line(f.agent.id, '\u200b'), line(f.agent.id, '\u2060\u200d'),
+    line(f.agent.id, '\ufe0f'), line(f.agent.id, '\u0007')];
+  for (const item of rows) {
+    assert.deepEqual(await f.call({ kind: 'companion-screen-line', ...item }), { accepted: true });
+    assert.equal((await f.screen.append(item)).status, 'skipped');
+  }
+  assert.deepEqual(screenEvents(f.agent.session), []);
+  await assert.rejects(f.screen.append({ ...rows[0], text: '  ' }), error => error.code === 'companion/invalid-request');
+  for (const [index, item] of rows.entries()) {
+    const visible = { ...item, text: ['鲸🐋进港', '👩‍🚀', '❤️', '文字\u2060仍在'][index] };
+    assert.equal((await f.screen.append(visible)).status, 'appended');
+    assert.equal((await f.screen.append(visible)).status, 'duplicate');
+  }
+  const reader = await f.ctx.sessionPersistence.open(f.agent.id, 'read');
+  try {
+    const read = await reader.read();
+    const restored = f.engine.session.Session.fromRestore(f.agent.id, read.events, reader.header,
+      reader.inheritedEventCount, read.eventState);
+    assert.deepEqual(screenEvents(restored).map(event => event.data.message.content[0].text),
+      ['鲸🐋进港', '👩‍🚀', '❤️', '文字\u2060仍在']);
+  } finally { await reader.close(); }
+  assert.deepEqual(f.prompts, []);
+  assert.equal(f.requests.length, 0);
+});
+
+test('legacy expression marks leave the screen id available after a Host restart', options, async t => {
+  const f = await rpcFixture(t);
+  const earlier = line(f.agent.id, '先前那句。');
+  assert.equal((await f.screen.append(earlier)).status, 'appended');
+  const pairs = [
+    ['[动作:点头]', '那盏灯亮了。'],
+    ['\u200b【表情：微笑】 [AcTiOn:wave]\ufe0f', '👩‍🚀'],
+    ['[动[emotion:calm] 作:点头]', '【动作:挥手】门开了。'],
+    ['[动\u0000作:点头]', '[未完的标签'],
+    ['[action:' + 'a'.repeat(40) + ']', '[action:' + 'a'.repeat(41) + ']'],
+  ].map(([marks, words]) => ({ item: line(f.agent.id, marks), words }));
+  for (const { item } of pairs) {
+    assert.deepEqual(await f.call({ kind: 'companion-screen-line', ...item }), { accepted: true });
+    assert.equal((await f.screen.append(item)).status, 'skipped');
+  }
+  assert.deepEqual(screenEvents(f.agent.session).map(event => event.data.message.id), [earlier.id]);
+  await f.disposeAgent();
+  const { agent } = await f.ctx.agents.resume({ resumeSessionId: f.agent.id, agentOptions: f.route,
+    setup: async agentCtx => { await f.ctx.agentPresets.mount(agentCtx, 'dsh-go-companion-full'); } });
+  for (const { item, words } of pairs) {
+    assert.equal((await f.screen.append({ ...item, text: words })).status, 'appended');
+    assert.equal((await f.screen.append({ ...item, text: '另一句。' })).status, 'duplicate');
+  }
+  assert.deepEqual(screenEvents(agent.session).map(event => event.data.message.content[0].text),
+    [earlier.text, ...pairs.map(pair => pair.words)]);
+  assert.deepEqual(f.prompts, []);
+  assert.equal(f.requests.length, 0);
 });
 
 test('HTTP screen detail accepts twenty Unicode scalars and rejects malformed values', options, async t => {

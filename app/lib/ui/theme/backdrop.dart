@@ -14,7 +14,9 @@ import '../../themes/theme_pack.dart';
 import '../../wallpaper/clip_texture.dart';
 import '../../wallpaper/wallpaper_frames.dart';
 import '../../wallpaper/wallpaper_render.dart' show WallpaperBake;
+import '../common/progressive_blur.dart';
 import 'backdrop_frame.dart';
+import 'motion.dart';
 import 'surfaces.dart';
 import 'theme_style.dart';
 
@@ -249,17 +251,22 @@ class _LiveOnlyPainter extends CustomPainter {
 /// its window covers the page, blurred, the page's gradient under it and [BackdropVideo.tone] of
 /// it over it. Nothing until the clip's first frame is on the texture.
 class _ClipLayer extends StatelessWidget {
-  const _ClipLayer({required this.video, required this.area});
+  const _ClipLayer({required this.video, required this.area, this.region});
 
   final BackdropVideo video;
   final Size area;
+
+  /// Optional sub-rect within [area] to render and blur (used by [_VideoBand]
+  /// to avoid blurring offscreen pixels of a narrow top/bottom veil strip).
+  final Rect? region;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: video.clip,
     builder: (context, _) {
       final id = video.clip.texture;
-      if (id == null || area.isEmpty || video.size.isEmpty) return const SizedBox.shrink();
+      final target = region ?? (Offset.zero & area);
+      if (id == null || area.isEmpty || video.size.isEmpty || target.isEmpty) return const SizedBox.shrink();
       final w = video.size.width, h = video.size.height;
       final shown = Rect.fromLTRB(
         video.window.left * w,
@@ -269,16 +276,21 @@ class _ClipLayer extends StatelessWidget {
       );
       final window = _BackdropPainter._cover(shown.size, area, 0).shift(shown.topLeft);
       final scale = area.width / window.width;
+      final tTop = (target.top / area.height).clamp(0.0, 1.0);
+      final tBottom = (target.bottom / area.height).clamp(0.0, 1.0);
+      final veilTop = Color.lerp(video.veilTop, video.veilBottom, tTop)!;
+      final veilBottom = Color.lerp(video.veilTop, video.veilBottom, tBottom)!;
       Color toned(Color c) => c.withValues(alpha: c.a * video.tone);
-      // Clip the oversized video frame to the viewport before blurring so zoomed or landscape clips
-      // never filter offscreen pixels; clamp at the edges to keep the border opaque.
+      // Clip the oversized video frame to [target] before blurring so zoomed,
+      // landscape, or narrow veil clips never filter offscreen pixels; clamp at
+      // the edges to keep the border opaque.
       Widget videoFrame = ClipRect(
         child: Stack(
           clipBehavior: Clip.hardEdge,
           children: [
             Positioned(
-              left: -window.left * scale,
-              top: -window.top * scale,
+              left: -window.left * scale - target.left,
+              top: -window.top * scale - target.top,
               width: w * scale,
               height: h * scale,
               child: RotatedBox(
@@ -305,7 +317,7 @@ class _ClipLayer extends StatelessWidget {
                 gradient: LinearGradient(
                   begin: Alignment.topCenter,
                   end: Alignment.bottomCenter,
-                  colors: [video.veilTop, video.veilBottom],
+                  colors: [veilTop, veilBottom],
                 ),
               ),
             ),
@@ -316,7 +328,7 @@ class _ClipLayer extends StatelessWidget {
                   gradient: LinearGradient(
                     begin: Alignment.topCenter,
                     end: Alignment.bottomCenter,
-                    colors: [toned(video.veilTop), toned(video.veilBottom)],
+                    colors: [toned(veilTop), toned(veilBottom)],
                   ),
                 ),
               ),
@@ -936,13 +948,26 @@ class _BackdropScope extends InheritedWidget {
 /// 整页、和页面左上角对齐。分栏布局里的一栏(宽屏的聊天栏、详情栏)由
 /// [BackdropFrame] 告知它在整张背景里的位置,照样对得上。
 class BackdropVeil extends StatelessWidget {
-  const BackdropVeil({super.key, required this.solidHeight, this.feather = 14, this.glow = true}) : fromTop = false;
+  const BackdropVeil({
+    super.key,
+    required this.solidHeight,
+    this.feather = 14,
+    this.glow = true,
+    this.progressiveBlur = false,
+    this.blurSigma = 8,
+  }) : fromTop = false;
 
   /// 顶部版:从顶边往下 [height] 实心,再往下 [feather] 缓缓淡出(页面顶栏
   /// 后面)。同样要铺满整页、和页面左上角对齐。
-  BackdropVeil.top({super.key, required double height, this.feather = 14, this.glow = true})
-    : solidHeight = _FixedHeight(height),
-      fromTop = true;
+  BackdropVeil.top({
+    super.key,
+    required double height,
+    this.feather = 14,
+    this.glow = true,
+    this.progressiveBlur = false,
+    this.blurSigma = 8,
+  }) : solidHeight = _FixedHeight(height),
+       fromTop = true;
 
   /// 从底边往上实心的高度。由页面布局在排好浮动控件时写入:遮罩画在布局
   /// 之后,不经过重建,这一帧就按新高度画,和控件严丝合缝。
@@ -951,6 +976,12 @@ class BackdropVeil extends StatelessWidget {
   /// 实心区之外(底部版在上、顶部版在下)的淡出高度。
   final double feather;
   final bool glow;
+
+  /// 在羽化淡出区下方叠一层 [ProgressiveBlur]（受 `AppMotion.progressiveBlur` 门控）。
+  final bool progressiveBlur;
+
+  /// [progressiveBlur] 开启时的最贴边最大模糊半径 σ。
+  final double blurSigma;
 
   /// 顶部版([BackdropVeil.top])。
   final bool fromTop;
@@ -982,31 +1013,91 @@ class BackdropVeil extends StatelessWidget {
         ),
       ),
     );
+    final useProgressiveBlur = progressiveBlur && AppMotion.progressiveBlur(context);
     final video = scope?.picture?.video;
+    final Widget content = !useProgressiveBlur && video == null
+        ? band
+        : Stack(
+            fit: StackFit.expand,
+            children: [
+              if (useProgressiveBlur)
+                _ProgressiveVeilBlur(solidHeight: solidHeight, feather: feather, fromTop: fromTop, maxSigma: blurSigma),
+              band,
+              if (video != null)
+                _VideoBand(
+                  video: video,
+                  fade: scope!.picture!.fade,
+                  area: area,
+                  origin: origin,
+                  solidHeight: solidHeight,
+                  feather: feather,
+                  fromTop: fromTop,
+                ),
+            ],
+          );
     return IgnorePointer(
       // A layer of its own: a moving picture's next frame repaints the band, not the bars and
       // the list around it.
-      child: RepaintBoundary(
-        child: video == null
-            ? band
-            : Stack(
-                fit: StackFit.expand,
-                children: [
-                  band,
-                  _VideoBand(
-                    video: video,
-                    fade: scope!.picture!.fade,
-                    area: area,
-                    origin: origin,
-                    solidHeight: solidHeight,
-                    feather: feather,
-                    fromTop: fromTop,
-                  ),
-                ],
-              ),
+      child: RepaintBoundary(child: content),
+    );
+  }
+}
+
+/// 在 [BackdropVeil] 的羽化淡出区后叠 [ProgressiveBlur]，用 [SingleChildLayoutDelegate]
+/// 同步响应 [solidHeight] 布局变化，避免布局阶段写 `ValueNotifier` 触发 mid-layout rebuild。
+class _ProgressiveVeilBlur extends StatelessWidget {
+  const _ProgressiveVeilBlur({
+    required this.solidHeight,
+    required this.feather,
+    required this.fromTop,
+    required this.maxSigma,
+  });
+
+  final ValueListenable<double> solidHeight;
+  final double feather;
+  final bool fromTop;
+  final double maxSigma;
+
+  @override
+  Widget build(BuildContext context) {
+    if (feather <= 0) return const SizedBox.shrink();
+    final maxBlurHeight = feather * 1.35;
+    return CustomSingleChildLayout(
+      delegate: _ProgressiveVeilBlurDelegate(solidHeight: solidHeight, feather: feather, fromTop: fromTop),
+      child: ProgressiveBlur(
+        direction: fromTop ? AxisDirection.up : AxisDirection.down,
+        height: maxBlurHeight,
+        maxSigma: maxSigma,
       ),
     );
   }
+}
+
+class _ProgressiveVeilBlurDelegate extends SingleChildLayoutDelegate {
+  _ProgressiveVeilBlurDelegate({required this.solidHeight, required this.feather, required this.fromTop})
+    : super(relayout: solidHeight);
+
+  final ValueListenable<double> solidHeight;
+  final double feather;
+  final bool fromTop;
+
+  double get _overlap => math.min(math.max(0.0, solidHeight.value), feather * 0.35);
+
+  double get _blurHeight => solidHeight.value + feather <= 0 ? 0.0 : feather + _overlap;
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) =>
+      BoxConstraints.tightFor(width: constraints.maxWidth, height: _blurHeight);
+
+  @override
+  Offset getPositionForChild(Size size, Size childSize) {
+    final offset = math.max(0.0, solidHeight.value - _overlap);
+    return Offset(0, fromTop ? offset : math.max(0.0, size.height - offset - childSize.height));
+  }
+
+  @override
+  bool shouldRelayout(_ProgressiveVeilBlurDelegate oldDelegate) =>
+      oldDelegate.solidHeight != solidHeight || oldDelegate.feather != feather || oldDelegate.fromTop != fromTop;
 }
 
 /// [BackdropVeil]'s band of a playing clip: the clip laid out over the whole backdrop (from the
@@ -1044,7 +1135,7 @@ class _VideoBand extends StatelessWidget {
               : Rect.fromLTWH(0, page.height - band, page.width, band);
           final edge = (feather / band).clamp(0.0, 1.0);
           // The veil's eased ramp, as a mask over the band.
-          const samples = 8;
+          final samples = feather > 16 ? 16 : 8;
           final stops = <double>[];
           final colors = <Color>[];
           for (var i = 0; i <= samples; i++) {
@@ -1060,6 +1151,10 @@ class _VideoBand extends StatelessWidget {
             stops.add(1);
             colors.add(Colors.black);
           }
+          final bandInArea = rect.shift(origin);
+          final pad = video.sigma > 0 ? 3 * video.sigma : 0.0;
+          final sample = bandInArea.inflate(pad).intersect(Offset.zero & area);
+          if (sample.isEmpty) return const SizedBox.shrink();
           return Stack(
             children: [
               Positioned.fromRect(
@@ -1077,13 +1172,13 @@ class _VideoBand extends StatelessWidget {
                     child: ClipRect(
                       child: OverflowBox(
                         alignment: Alignment.topLeft,
-                        minWidth: area.width,
-                        maxWidth: area.width,
-                        minHeight: area.height,
-                        maxHeight: area.height,
+                        minWidth: sample.width,
+                        maxWidth: sample.width,
+                        minHeight: sample.height,
+                        maxHeight: sample.height,
                         child: Transform.translate(
-                          offset: -origin - rect.topLeft,
-                          child: _ClipLayer(video: video, area: area),
+                          offset: sample.topLeft - bandInArea.topLeft,
+                          child: _ClipLayer(video: video, area: area, region: sample),
                         ),
                       ),
                     ),
@@ -1137,7 +1232,7 @@ class _VeilPainter extends CustomPainter {
         : Rect.fromLTWH(0, size.height - band, size.width, band);
     final fade = (feather / band).clamp(0.0, 1.0);
     // Eased ramp: a linear one reads as a crease at both ends.
-    const samples = 8;
+    final samples = feather > 16 ? 16 : 8;
     final stops = <double>[];
     final colors = <Color>[];
     if (fromTop) {
