@@ -13,6 +13,17 @@ on:
         required: true
         default: '12080915'
         type: string
+      package_name:
+        description: >-
+          run builds upstream's preview identity (DSH Run, ...dsh_app.run);
+          official builds the released identity (DSH Go, ...dsh_app) from the
+          same sources. The version name and code are never changed by this.
+        required: true
+        default: run
+        type: choice
+        options:
+          - run
+          - official
       release_revision:
         description: Optional fork release revision (does not change the APK version)
         required: false
@@ -41,6 +52,7 @@ jobs:
       DSH_MAVEN_CENTRAL_MIRROR: '1'
       VERSION: ${{ inputs.version }}
       BUILD_NUMBER: ${{ inputs.build_number }}
+      PACKAGE_NAME: ${{ inputs.package_name }}
       RELEASE_REVISION: ${{ inputs.release_revision }}
     steps:
       - name: Validate official release version
@@ -127,19 +139,45 @@ jobs:
         run: |
           # The licensed companion pack is not in the repository and not redistributable
           # here; upstream v1.3.0 makes it mandatory for release unless --no-companion.
-          # The run/preview track keeps the upstream channel flag: own package
-          # (...dsh_app.run), own app name, own update feed.
-          extra=()
-          case "$VERSION" in *-run*) extra+=(--run) ;; esac
-          tooling/build-apk.sh --release -f arm64 --no-companion "${extra[@]}" \
-            --build-name "$VERSION" --build-number "$BUILD_NUMBER"
+          #
+          # Two independent axes:
+          #   PACKAGE_NAME  which identity the APK wears (released or preview package,
+          #                 label and icon). It never touches versionName/versionCode.
+          #   VERSION       which sources it is cut from. A `-run` source keeps the
+          #                 run feed and skips the star prompt whatever identity it
+          #                 wears, so a renamed run build behaves like the run build.
+          args=(--release -f arm64 --no-companion
+                --build-name "$VERSION" --build-number "$BUILD_NUMBER")
+          if [[ "$PACKAGE_NAME" == run ]]; then
+            args+=(--run)
+          elif [[ "$VERSION" == *-run* ]]; then
+            # Renamed preview sources: skip the star prompt like --run does, and
+            # pin the run feed that --run would otherwise have set.
+            args+=(--no-star -- --dart-define=DSH_UPDATE_CHANNEL=run)
+          fi
+          tooling/build-apk.sh "${args[@]}"
+      - name: Verify package identity and unchanged version
+        run: |
+          # Packaging the run sources under the released identity is only correct
+          # if the package really changed and the version really did not.
+          aapt2=$(ls -1d "$ANDROID_HOME"/build-tools/*/aapt2 2>/dev/null | sort -V | tail -n 1)
+          badge=$("$aapt2" dump badging app/build/app/outputs/flutter-apk/app-arm64-release.apk | sed -n '/^package:/p')
+          echo "$badge"
+          case "$PACKAGE_NAME" in
+            run)      want="io.github.ccch1mneyyy.dsh_app.run" ;;
+            official) want="io.github.ccch1mneyyy.dsh_app" ;;
+          esac
+          [[ $badge == *"name='$want'"* ]] ||
+            { echo "::error::APK package is not $want"; exit 1; }
+          [[ $badge == *"versionName='$VERSION'"* && $badge == *"versionCode='$BUILD_NUMBER'"* ]] ||
+            { echo "::error::APK version changed; expected $VERSION / $BUILD_NUMBER"; exit 1; }
       - name: Prepare direct Release assets
         run: |
-          # The run track ships under upstream's own file name (dsh-run-…) so the
-          # channel's feed and the fork's release look the same to a person.
-          case "$VERSION" in
-            *-run*) stem="dsh-run-$VERSION" ;;
-            *)      stem="dsh-go-$VERSION" ;;
+          # The file name follows the package identity, so a run-track build keeps
+          # upstream's own dsh-run-… name and an official build stays dsh-go-….
+          case "$PACKAGE_NAME" in
+            run) stem="dsh-run-$VERSION" ;;
+            *)   stem="dsh-go-$VERSION" ;;
           esac
           echo "ASSET_STEM=$stem" >> "$GITHUB_ENV"
           mkdir -p release-assets
@@ -154,9 +192,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="v$VERSION${RELEASE_REVISION:+-$RELEASE_REVISION}"
-          case "$VERSION" in
-            *-run*) title="DSH Run $VERSION Android Shell" ;;
-            *)      title="DSH Go $VERSION Android Shell" ;;
+          case "$PACKAGE_NAME" in
+            run) title="DSH Run $VERSION Android Shell" ;;
+            *)   title="DSH Go $VERSION Android Shell" ;;
           esac
           gh release create "$tag" \
             "release-assets/$ASSET_STEM-arm64.apk" \
