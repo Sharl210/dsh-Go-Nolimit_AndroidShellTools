@@ -74,11 +74,11 @@
     },
     {
       "package": "libexpat1",
-      "version": "2.6.1-2ubuntu0.8",
+      "version": "2.6.1-2ubuntu0.9",
       "architecture": "amd64",
-      "filename": "pool/main/e/expat/libexpat1_2.6.1-2ubuntu0.8_amd64.deb",
-      "sha256": "2f602b6436fc3364c17cdc185c9108f8a7ed223577966bac300a4dc3a2291417",
-      "size": 102890,
+      "filename": "pool/main/e/expat/libexpat1_2.6.1-2ubuntu0.9_amd64.deb",
+      "sha256": "a0e034d5f62655f7176c888da29ce30578513d8fdfebccad7d0bc3decae224c2",
+      "size": 103734,
       "installedSize": 426,
       "upgradesBase": null,
       "neededBy": "git"
