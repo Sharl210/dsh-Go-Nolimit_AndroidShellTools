@@ -29,12 +29,13 @@ extension CompanionScreenUsageStore on CompanionMemoryStore {
     });
   }
 
-  bool _writeScreenReceipt(void Function(Database) write, {bool waitForLock = true}) {
+  bool _writeScreenReceipt(void Function(Database) write, {bool waitForLock = true, bool retryAfterIsolation = false}) {
     SqliteException? failure;
     final saved = _withScreenUsageJournal(write, create: true, waitForLock: waitForLock, onFailure: (error) => failure = error);
     if (failure case final error? when _damagedJournal(error)) {
       // The write handle is closed. Replay both kinds before retiring a mixed
       // journal, even if its empty damaged table was readable through an index.
+      var isolated = false;
       final polling = _pollingRecoveryJournal;
       final timeout = waitForLock ? null : _db.select('PRAGMA busy_timeout').single.values.single as int;
       try {
@@ -45,14 +46,26 @@ extension CompanionScreenUsageStore on CompanionMemoryStore {
           _db.execute('PRAGMA busy_timeout=0');
         }
         _retryDeferredScreenUsage(recoverOriginals: true, damagedWrite: error,
+            onIsolation: retryAfterIsolation ? () => isolated = true : null,
             pendingEarlierScreenIds: _pendingEarlierPhoneScreens?.call() ?? const <String>{});
       } finally {
         _pollingRecoveryJournal = polling;
         if (timeout != null) _db.execute('PRAGMA busy_timeout=$timeout');
       }
+      if (isolated) {
+        // The caller still owns the returned receipt. Try the same write once
+        // after the old journal was moved, and report this write's own result.
+        return _withScreenUsageJournal(write, create: true, waitForLock: waitForLock);
+      }
     }
     return saved;
   }
+
+  /// Only the filtered receipt for this dispatched notice crosses into the accounting journal.
+  bool deferNoticeUsage({required String requestId, required String model, required Map<String, Object?> usage}) =>
+      _writeScreenReceipt((journal) {
+        _saveUsageReceipt(journal, 'notice_receipts', archiveId, requestId, 'deepseek', model, usage);
+      }, retryAfterIsolation: true);
 
   void _saveUsageReceipt(Database journal, String table, String archiveId, String requestId,
       String provider, String model, Object payload) {
@@ -99,8 +112,8 @@ extension CompanionScreenUsageStore on CompanionMemoryStore {
   }
 
   void _retryDeferredScreenUsage({
-    required bool recoverOriginals, String? throughId, Set<String> pendingEarlierScreenIds = const {},
-    SqliteException? damagedWrite,
+    required bool recoverOriginals, String? throughId, int? throughTime, Set<String> pendingEarlierScreenIds = const {},
+    SqliteException? damagedWrite, bool observedOriginal = false, void Function()? onIsolation,
   }) {
     SqliteException? usageFailure;
     final expiredProofs = <(String, Object?)>{};
@@ -110,7 +123,7 @@ extension CompanionScreenUsageStore on CompanionMemoryStore {
       final disputed = <String>{};
       var unreadable = damagedWrite;
       var readablePrimary = true;
-      for (final table in ['receipts', 'confirmed_receipts', 'unsent_receipts']) {
+      for (final table in ['receipts', 'confirmed_receipts', 'unsent_receipts', 'notice_receipts']) {
         if (!tables.contains(table)) continue;
         Iterable<Row> saved;
         try {
@@ -131,8 +144,8 @@ extension CompanionScreenUsageStore on CompanionMemoryStore {
       }
       if (unreadable != null) throw unreadable;
     }
-    _withScreenUsageJournal(create: false, checkWholeJournal: true, expiredProofs: expiredProofs,
-        beforeIsolatingOriginals: recoverOriginals ? (journal) => _replayOriginals(journal, throughId: throughId,
+    _withScreenUsageJournal(create: false, checkWholeJournal: true, expiredProofs: expiredProofs, onIsolation: onIsolation,
+        beforeIsolatingOriginals: recoverOriginals ? (journal) => _replayOriginals(journal, throughId: throughId, throughTime: throughTime,
             pendingEarlierScreenIds: pendingEarlierScreenIds, salvaging: true) : null,
         onFailure: (error) => usageFailure = error, (journal) {
       if (recoverOriginals || !_pollingRecoveryJournal) return replay(journal);
@@ -149,14 +162,20 @@ extension CompanionScreenUsageStore on CompanionMemoryStore {
     if (!recoverOriginals) return;
     if (usageFailure case final error?) {
       if (const [SqlError.SQLITE_BUSY, SqlError.SQLITE_LOCKED, SqlError.SQLITE_FULL].contains(error.resultCode)) {
-        _originalRecoveryFailure = _hasNewTranscriptOriginal(verifyReceipts: true,
-            throughId: throughId, pendingEarlierScreenIds: pendingEarlierScreenIds) ? error : null;
+        final probe = _probeTranscriptOriginal(verifyReceipts: true,
+            throughId: throughId, pendingEarlierScreenIds: pendingEarlierScreenIds);
+        // A peer lock hides the rows we just saw. A readable check can release
+        // the barrier if those rows have since been settled, deleted or invalidated.
+        final keepOnBusy = observedOriginal || _recoveringOnOpen || _originalRecoveryFailure != null;
+        _originalRecoveryFailure = probe == _TranscriptProbe.pending || (probe == _TranscriptProbe.busy && keepOnBusy)
+            ? error : null;
         return;
       }
       log('Companion could not replay usage before journaled originals (SQLite ${error.extendedResultCode})',
           name: 'companion.memory');
     }
-    _recoverDeferredOriginals(throughId: throughId, pendingEarlierScreenIds: pendingEarlierScreenIds);
+    _recoverDeferredOriginals(throughId: throughId, throughTime: throughTime, pendingEarlierScreenIds: pendingEarlierScreenIds,
+        onIsolation: onIsolation);
   }
 
   void _replayScreenUsage(Database journal, String table, Iterable<Row> receipts, Set<String> disputed, {
@@ -187,8 +206,8 @@ extension CompanionScreenUsageStore on CompanionMemoryStore {
       }
       _transaction(() {
         final rows = _db.select(
-          "SELECT * FROM memory_requests WHERE id=? AND category='chat' AND provider=? AND model=?",
-          [saved['request_id'], saved['provider'], saved['model']],
+          'SELECT * FROM memory_requests WHERE id=? AND category=? AND provider=? AND model=?',
+          [requestId, table == 'notice_receipts' ? 'notice' : 'chat', saved['provider'], saved['model']],
         );
         if (rows.isEmpty) return;
         final row = rows.single;
@@ -298,9 +317,9 @@ extension CompanionScreenUsageStore on CompanionMemoryStore {
     }
   }
 
-  void _retrySettledReceiptCleanup() {
+  void _retrySettledReceiptCleanup({void Function()? onIsolation}) {
     if (_settledReceiptCleanup.isEmpty) return;
-    final done = _withScreenUsageJournal(create: false, ifMissing: true, waitForLock: false, (journal) {
+    final done = _withScreenUsageJournal(create: false, ifMissing: true, waitForLock: false, onIsolation: onIsolation, (journal) {
       journal.execute('PRAGMA secure_delete=ON');
       final tables = journal.select("SELECT name FROM sqlite_master WHERE type='table'").map((entry) => entry['name']).toSet();
       _settledReceiptCleanup.removeWhere((receipt) {
@@ -349,7 +368,7 @@ extension CompanionScreenUsageStore on CompanionMemoryStore {
   bool _withScreenUsageJournal(void Function(Database) action, {
     required bool create, bool ifMissing = false, bool waitForLock = true, bool checkWholeJournal = false,
     bool Function(Database)? beforeIsolatingOriginals, Set<(String, Object?)> expiredProofs = const {},
-    void Function(SqliteException)? onFailure,
+    void Function(SqliteException)? onFailure, void Function()? onIsolation,
   }) {
     if (_mainFile.isEmpty) return ifMissing;
     final path = '$_mainFile.screen-usage.sqlite';
@@ -373,8 +392,9 @@ extension CompanionScreenUsageStore on CompanionMemoryStore {
         journal.config.setIntConfig(_noCheckpointOnClose, 1);
         journal.close();
         journal = null;
-        CompanionHostUsageJournal._isolateUnreadableUsageJournal(path, SqlError.SQLITE_CORRUPT, archiveId,
+        final result = CompanionHostUsageJournal._isolateUnreadableUsageJournal(path, SqlError.SQLITE_CORRUPT, archiveId,
             _settledDamagedCopies, checkWholeJournal: true);
+        if (result == _JournalIsolation.isolated) onIsolation?.call();
       }
       return true;
     } on SqliteException catch (error) {
@@ -385,9 +405,10 @@ extension CompanionScreenUsageStore on CompanionMemoryStore {
         guard?.close();
         guard = null;
         try {
-          CompanionHostUsageJournal._isolateUnreadableUsageJournal(path, error.resultCode, archiveId,
+          final result = CompanionHostUsageJournal._isolateUnreadableUsageJournal(path, error.resultCode, archiveId,
               _settledDamagedCopies, checkWholeJournal: checkWholeJournal, beforeIsolatingOriginals: beforeIsolatingOriginals,
               expiredProofs: expiredProofs);
+          if (result == _JournalIsolation.isolated) onIsolation?.call();
         } on SqliteException catch (recoveryError) {
           onFailure?.call(recoveryError);
           return false;
