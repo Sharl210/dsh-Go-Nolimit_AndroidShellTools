@@ -6,12 +6,12 @@ on:
       version:
         description: Official upstream version name, for example 1.7.0 or 1.7.0-run.3
         required: true
-        default: 1.7.0-run.3
+        default: 1.7.0-run.4
         type: string
       build_number:
         description: Official upstream Android versionCode
         required: true
-        default: '12080915'
+        default: '12091228'
         type: string
       package_name:
         description: >-
@@ -196,6 +196,9 @@ jobs:
             run) title="DSH Run $VERSION Android Shell" ;;
             *)   title="DSH Go $VERSION Android Shell" ;;
           esac
+          if [[ "$PACKAGE_NAME" == official && "$VERSION" == *-run* ]]; then
+            title+="（正式包名版）"
+          fi
           gh release create "$tag" \
             "release-assets/$ASSET_STEM-arm64.apk" \
             release-assets/SHA256SUMS \

@@ -17,8 +17,6 @@ class PhoneTaskJournal(
     private var attempted = false
     private var records = emptyList<Record>()
     private val failedClears = mutableSetOf<String>()
-    private var batch = emptySet<String>()
-    private var batchToken: String? = null
     private var corruptToken: String? = null
     private var error: String? = null
     @Volatile private var summary: Map<String, Any?> = mapOf(
@@ -38,8 +36,8 @@ class PhoneTaskJournal(
             records = if (raw == null) emptyList() else decode(raw)
             loaded = true
             error = null
-            publish()
-            true
+            if (records.any { it.process != processInstance }) discardPreviousProcessRecords()
+            else { publish(); true }
         } catch (_: Exception) {
             corruptToken = UUID.randomUUID().toString()
             error = null
@@ -50,12 +48,11 @@ class PhoneTaskJournal(
 
     /** Runs on the bridge call thread, before Begin/prepare and outside all task locks. */
     fun refusal(): String? = synchronized(lock) {
-        if (!loadLocked() || error != null) STORAGE_MESSAGE
-        else if (batch.isNotEmpty()) INTERRUPTION_MESSAGE else null
+        if (!loadLocked() || error != null) STORAGE_MESSAGE else null
     }
 
     fun mark(record: Record): Boolean = synchronized(lock) {
-        if (!loadLocked() || error != null || batch.isNotEmpty()) return false
+        if (!loadLocked() || error != null) return false
         if (records.any { it.token == record.token }) return true
         if (records.size >= 256) { error = "writeFailed"; publish(); return false }
         write(records + record)
@@ -80,17 +77,20 @@ class PhoneTaskJournal(
             publish()
             return ok
         }
-        if (!loaded || error != null || token != batchToken || batch.isEmpty()) return false
-        write(records.filterNot { it.process != processInstance && it.token in batch })
+        false
     }
 
-    /** Retry an actual read or persist the last known snapshot after a failed transaction.
-     * Failed ACK is not replayed; the original visible batch still needs its user's ACK. */
+    /** Retry a failed read or write, including cleanup of stale process records. */
     fun retryStorage(): Boolean = synchronized(lock) {
         if (corruptToken != null) return false
         if (!loaded) { attempted = false; return loadLocked() }
-        if (error == null) true else write(records)
+        if (error == null) true
+        else if (records.any { it.process != processInstance }) discardPreviousProcessRecords()
+        else write(records)
     }
+
+    /** Old process records hold no live owners. Drop only their bookkeeping, without replaying work. */
+    private fun discardPreviousProcessRecords(): Boolean = write(records.filter { it.process == processInstance })
 
     private fun persist(next: List<Record>): Boolean = try {
         commit(Json.write(mapOf("version" to 1, "records" to next.map { r -> mapOf(
@@ -106,16 +106,15 @@ class PhoneTaskJournal(
     }
 
     private fun publish() {
-        val old = records.filter { it.process != processInstance }.map { it.token }.toSet()
-        if (old != batch) { batch = old; batchToken = if (old.isEmpty()) null else UUID.randomUUID().toString() }
+        val oldCount = records.count { it.process != processInstance }
         val state = when {
             corruptToken != null -> "corrupt"
             error != null -> "error"
             loaded -> "ready"
             else -> "loading"
         }
-        summary = mapOf("version" to 1, "state" to state, "count" to batch.size,
-            "batchToken" to (corruptToken ?: batchToken.takeIf { state == "ready" }), "error" to error)
+        summary = mapOf("version" to 1, "state" to state, "count" to oldCount,
+            "batchToken" to corruptToken, "error" to error)
     }
 
     private fun decode(raw: String): List<Record> {
@@ -138,8 +137,6 @@ class PhoneTaskJournal(
 
     companion object {
         private val PROCESS_INSTANCE = UUID.randomUUID().toString()
-        // l10n:keep agent interruption result
-        const val INTERRUPTION_MESSAGE = "上次手机任务中断或未能保存结束状态，操作结果可能已经发生。本次未执行。请先在手机操控页核对中断提示。"
         // l10n:keep agent storage result
         const val STORAGE_MESSAGE = "无法保存或读取任务状态，本次未执行。请在手机操控页重试保存或读取。"
     }

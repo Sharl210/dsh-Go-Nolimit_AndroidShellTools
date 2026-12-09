@@ -16,7 +16,7 @@ class PhoneTaskJournalTest {
     private fun journal(store: Store, process: String = processA) = PhoneTaskJournal({ store.value }, store::commit, process) { 1234 }
     private fun record(journal: PhoneTaskJournal) = journal.record((PhoneTasks().begin() as PhoneTasks.Begin.Go).owner)
 
-    @Test fun reconstructedProcessRequiresExplicitAckWithoutReplayingOrPersistingPayload() {
+    @Test fun reconstructedProcessAutomaticallyClearsOldRecordsWithoutReplayingPayload() {
         val disk = Store(); val a = journal(disk); val r = record(a)
         assertTrue(a.mark(r)); assertEquals(1, disk.writes)
         val raw = Json.parse(disk.value!!) as Map<*, *>
@@ -25,21 +25,26 @@ class PhoneTaskJournalTest {
         assertEquals(setOf("token", "processInstance", "taskId", "lifecycle", "startedAt"), row.keys)
         assertNull(journal(disk).refusal()) // Same App process, not a crash.
         val b = journal(disk, processB)
-        assertEquals(PhoneTaskJournal.INTERRUPTION_MESSAGE, b.refusal())
-        assertEquals(1, b.status()["count"])
-        assertFalse(b.acknowledge("stale"))
-        assertTrue(b.acknowledge(b.status()["batchToken"] as String))
-        assertNull(b.refusal()); assertEquals(0, journal(disk, processA).also { it.load() }.status()["count"])
+        assertNull(b.refusal())
+        assertEquals(0, b.status()["count"])
+        assertNull(b.status()["batchToken"])
+        assertEquals(2, disk.writes)
     }
 
-    @Test fun failedAckKeepsTheExactBatchAndDoesNotRemoveNewProcessRecord() {
+    @Test fun failedAutomaticCleanupPreservesOldRecordsUntilStorageRetry() {
         val disk = Store(); val a = journal(disk); assertTrue(a.mark(record(a)))
-        val b = journal(disk, processB); b.load(); val batch = b.status()["batchToken"] as String
-        disk.fail = true; assertFalse(b.acknowledge(batch)); assertEquals("writeFailed", b.status()["error"])
-        disk.fail = false; assertTrue(b.retryStorage()); assertEquals(batch, b.status()["batchToken"])
-        assertTrue(b.acknowledge(batch))
+        val original = disk.value
+        disk.fail = true
+        val b = journal(disk, processB)
+        assertEquals(PhoneTaskJournal.STORAGE_MESSAGE, b.refusal())
+        assertEquals("writeFailed", b.status()["error"])
+        assertEquals(original, disk.value)
+        disk.fail = false
+        assertTrue(b.retryStorage())
+        assertNull(b.refusal())
+        assertEquals(0, b.status()["count"])
         val current = record(b); assertTrue(b.mark(current))
-        assertFalse(b.acknowledge(batch))
+        assertFalse(b.acknowledge("stale"))
         val records = (Json.parse(disk.value!!) as Map<*, *>)["records"] as List<*>
         assertEquals(current.token, (records.single() as Map<*, *>)["token"])
     }
@@ -94,13 +99,12 @@ class PhoneTaskJournalTest {
         assertEquals(next.token, (((Json.parse(disk.value!!) as Map<*, *>)["records"] as List<*>).single() as Map<*, *>)["token"])
     }
 
-    @Test fun recordBudgetIsJointAndUserAckFreesOldProcessRecords() {
+    @Test fun recordBudgetIsJointAndNewProcessReclaimsOldRecords() {
         val disk = Store(); val a = journal(disk)
         repeat(256) { assertTrue(a.mark(record(a))) }
         assertFalse(a.mark(record(a)))
         val b = journal(disk, processB); b.load()
-        assertEquals(256, b.status()["count"])
-        assertTrue(b.acknowledge(b.status()["batchToken"] as String))
+        assertEquals(0, b.status()["count"])
         assertTrue(b.mark(record(b)))
     }
 }

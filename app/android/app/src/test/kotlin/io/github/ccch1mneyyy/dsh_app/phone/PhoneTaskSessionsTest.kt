@@ -697,17 +697,16 @@ class PhoneTaskSessionsTest {
         } finally { release.countDown() }
     }
 
-    @Test fun interruptedProcessBlocksBeforeBeginUntilTheExactVisibleBatchIsAcknowledged() {
+    @Test fun interruptedProcessAllowsFreshTaskWithoutAcknowledgment() {
         val old = PhoneTaskJournal({ journalBytes }, { journalBytes = it; true }, "00000000-0000-4000-8000-000000000001")
         assertTrue(old.mark(old.record((PhoneTasks().begin() as PhoneTasks.Begin.Go).owner)))
         val original = journalBytes
-        val output = invoke(null, tool = PhoneToolCatalog.SCREEN)
-        assertTrue(output.isError); assertEquals(PhoneTaskJournal.INTERRUPTION_MESSAGE, output.text)
-        assertEquals(0L, legacy.snapshot().id)
-        assertFalse(invoke(null).isError) // Listing apps does not change the exact interruption batch.
+        assertFalse(invoke(null).isError) // Listing apps does not touch the journal.
         assertEquals(original, journalBytes)
-        assertTrue(journal.acknowledge(journal.status()["batchToken"] as String))
         assertFalse(invoke(null, tool = PhoneToolCatalog.SCREEN).isError)
+        assertEquals(0, journal.status()["count"])
+        assertNull(journal.status()["batchToken"])
+        assertEquals(1, journalCount()) // Only the newly admitted task remains.
     }
 
     @Test fun listingAppsDoesNotReadOrWriteTheBrokenJournal() {
