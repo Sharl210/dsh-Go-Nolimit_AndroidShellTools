@@ -71,6 +71,8 @@ object PhoneToolCatalog {
                 "command" to str("完整 Android sh 命令，按执行限制里的上限计字节（默认 40960，程序上限 1048576）；超出上限也会照常执行，并在结果的 limits 里给出提示；不带 adb shell 前缀，不继承 Ubuntu 路径、环境或工作目录"),
                 // l10n:keep agent tool catalog
                 "timeout_ms" to int("执行超时毫秒，默认 240000，程序上限 86400000；超过当前设置的上限会按上限执行，并在结果的 limits 里给出提示"),
+                // l10n:keep agent tool catalog
+                "description" to str("可选的调用备注，不参与执行或确认"),
             ),
             listOf("command"),
         ),

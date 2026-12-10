@@ -172,6 +172,18 @@ class PhoneAndroidShellTest {
         }
     }
 
+    @Test fun optionalDescriptionDoesNotAffectCommandOrConfirmation() {
+        Fixture().use { f ->
+            val command = "printf hello"
+            val description = "read-only check"
+            val out = f.call(command, mapOf("description" to description))
+            assertFalse(out.isError)
+            assertEquals(command, f.capturedCommand)
+            assertEquals(1, f.asks.size)
+            assertEquals(1, f.dispatches)
+        }
+    }
+
     @Test fun defaultTimeoutIsFourMinutes() {
         Fixture().use { f ->
             val out = f.call()
