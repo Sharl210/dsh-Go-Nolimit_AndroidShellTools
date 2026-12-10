@@ -2000,6 +2000,9 @@ class PhoneCore(
                 mainScreenAfter(owner, waitForStable = true)
             } else null
         } catch (_: InterruptedException) {
+            // The person's pause surfaces here as an interrupt from the bound driver.
+            // It is not a stop: the launch already happened and its receipt stands.
+            if (tasks.isPaused && tasks.isCurrent(owner)) return pausedAfterSystem(r, summary)
             Thread.currentThread().interrupt()
             return stoppedAfterSystem(r, summary)
         }
@@ -2016,6 +2019,12 @@ class PhoneCore(
             screen = screen, app = screen?.appLabel ?: r.appLabel, summary = summary, decision = if (r.ok) "ok" else "failed",
             openedPackage = screen?.packageName.takeIf { r.ok })
     }
+
+    /** The dispatch already reached the platform; a pause only skips what came after it. */
+    private fun pausedAfterSystem(r: SysResult, summary: String): Out = Out(
+        "用户已暂停本任务；原请求已发出，这一步没有继续读屏。" + "\n" + r.message, // l10n:keep agent pause result
+        error = true, app = r.appLabel, summary = summary, decision = "paused",
+    )
 
     /** A later stop does not retract the platform call or replace its attempted target. */
     private fun stoppedAfterSystem(r: SysResult, summary: String): Out = Out(
