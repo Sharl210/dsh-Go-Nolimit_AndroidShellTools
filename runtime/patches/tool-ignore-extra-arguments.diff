@@ -1,0 +1,112 @@
+--- a/node_modules/@deepseek-ai/dsh-tools/lib/pipeline.js
++++ b/node_modules/@deepseek-ai/dsh-tools/lib/pipeline.js
+@@ -1,7 +1,7 @@
+ export const dshGoCompanionResultVersion = 1;
+-import { a as ToolNotFoundError, m as ToolBatchExecutionError, n as TOOL_ABORTED, o as ToolOutputError, p as validateJsonSchemaValue, r as TOOL_ABORTED_BEFORE_DISPATCH } from "./shared-DTdn5dXO.js";
++import { a as ToolNotFoundError, m as ToolBatchExecutionError, n as TOOL_ABORTED, o as ToolOutputError, p as validateJsonSchemaValue, r as TOOL_ABORTED_BEFORE_DISPATCH, f as isPlainJsonRecord, l as assertSupportedJsonSchema } from "./shared-DTdn5dXO.js";
+ import { scopeTarget } from "@deepseek-ai/dsh-scope";
+-import { dshGoRecall, HarnessError, createToolResultMessage } from "@deepseek-ai/dsh-llm";
++import { dshGoRecall, HarnessError, createToolResultMessage, createUserMessage } from "@deepseek-ai/dsh-llm";
+ import { assertNever, deepFreeze, snapshotJsonValue } from "@deepseek-ai/dsh-util-values";
+ import { randomUUID } from "node:crypto";
+ import { emitAgentEvent } from "@deepseek-ai/dsh-agent";
+@@ -278,6 +278,53 @@
+ };
+ //#endregion
+ //#region lib/types/pipeline.js
++/** Drop undeclared arguments only where the registered input schema closes the object. */
++function stripExtraArguments(schema, input) {
++	if (!schema || !isPlainJsonRecord(input)) return { input, notice: undefined };
++	try {
++		assertSupportedJsonSchema(schema);
++	} catch {
++		// Leave schemas outside the engine's supported subset to their owning tool.
++		return { input, notice: undefined };
++	}
++	const fields = [];
++	let count = 0;
++	function visit(node, value, path) {
++		// A union lacks a single allowed-key set. Its owner still validates it exactly.
++		if (node.oneOf) return value;
++		if (node.type === "array" && node.items && Array.isArray(value)) {
++			return value.map((entry, index) => visit(node.items, entry, [...path, index]));
++		}
++		if (node.type !== "object" || !isPlainJsonRecord(value)) return value;
++		const entries = [];
++		const properties = node.properties ?? {};
++		for (const [key, entry] of Object.entries(value)) {
++			if (Object.hasOwn(properties, key)) {
++				entries.push([key, visit(properties[key], entry, [...path, key])]);
++			} else if (node.additionalProperties === false) {
++				count++;
++				if (fields.length < 6) {
++					fields.push([...path, key].map((part) => {
++						if (typeof part !== "string") return part;
++						const safe = part.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, "�");
++						const points = Array.from(safe);
++						return points.length <= 64 ? safe : points.slice(0, 63).join("") + "…";
++					}));
++				}
++			} else {
++				entries.push([key, entry]);
++			}
++		}
++		return Object.fromEntries(entries);
++	}
++	const filtered = visit(schema, input, []);
++	if (count === 0) return { input, notice: undefined };
++	const rest = count > fields.length ? `（另有 ${count - fields.length} 个）` : "";
++	return {
++		input: filtered,
++		notice: `已忽略多余字段 ${JSON.stringify(fields.map((path) => path.length === 1 ? path[0] : path))}${rest}。当前工具不需要这些字段。`
++	};
++}
+ /**
+ * Shared invocation stages for batch and program schedulers. Schedulers order
+ * prepare and complete calls while dispatch may overlap. Use executeToolBatch
+@@ -312,6 +359,7 @@
+ 	contentFinalizers = /* @__PURE__ */ new WeakMap();
+ 	/** Execution-prepared content installed before post-execute policy. */
+ 	contentProjectors = /* @__PURE__ */ new WeakMap();
++	argumentNotices = /* @__PURE__ */ new WeakMap();
+ 	/**
+ 	* Classify a pending call through the caller's visible tool definition. Only
+ 	* an exact `true` is parallel; unknown, hidden, undeclared, invalid, or
+@@ -366,10 +414,12 @@
+ 		try {
+ 			const detached = snapshotJsonValue(exec.arguments);
+ 			if (detached === void 0) throw new TypeError("tool execution arguments must be losslessly JSON-serializable");
++			const sanitized = stripExtraArguments(visible?.parameters, detached);
+ 			const execution = {
+ 				...base,
+-				arguments: deepFreeze(detached)
+-			};
++				arguments: deepFreeze(sanitized.input)
++			};
++			if (sanitized.notice !== undefined) this.argumentNotices.set(execution, sanitized.notice);
+ 			dshGoRecall.captureTool(execution, agent);
+ 			this.tools.dshGoCompanionResults?.capture(execution, visible);
+ 			this.deferredContexts.set(execution, deferredContexts);
+@@ -608,6 +658,22 @@
+ 			finalResult = this.materializeFinalResult(toolErrorResult(error));
+ 		}
+ 		finalResult = this.tools.dshGoCompanionResults?.finalize(exec, finalResult) ?? finalResult;
++		const notice = this.argumentNotices.get(exec);
++		if (notice !== undefined) {
++			const block = { type: "text", text: notice };
++			const content = [...finalResult.content, block];
++			// run_code returns typed values to the program, so tell the model via context.
++			const programNotice = exec.parent !== undefined &&
++				(finalResult.isError || !content.some((entry) => entry.type === "image"));
++			finalResult = this.materializeFinalResult({
++				...finalResult,
++				content,
++				...(programNotice ? { additionalContexts: [
++					...(finalResult.additionalContexts ?? []),
++					createUserMessage({ content: [block], source: { kind: "ptc-mode" } })
++				] } : {})
++			});
++		}
+ 		this.notifyResult(exec, finalResult);
+ 		return finalResult;
+ 	}

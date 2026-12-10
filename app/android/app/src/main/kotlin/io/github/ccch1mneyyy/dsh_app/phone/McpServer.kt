@@ -58,6 +58,19 @@ class McpServer(
     private val diagnostics: ((Map<String, Any?>, PhoneCaller?) -> ToolOutput)? = null,
     private val unavailableTool: ((String) -> ToolOutput?)? = null,
 ) {
+    private val closedToolFields = tools.mapNotNull { tool ->
+        val name = tool["name"] as? String ?: return@mapNotNull null
+        val schema = tool["inputSchema"] as? Map<*, *> ?: return@mapNotNull null
+        if (schema["additionalProperties"] != false) return@mapNotNull null
+        val properties = schema["properties"] as? Map<*, *> ?: return@mapNotNull null
+        name to properties.keys.filterIsInstance<String>().toSet()
+    }.toMap()
+
+    private fun unusedFields(name: String, args: Map<String, Any?>): Set<String> {
+        val fields = closedToolFields[name] ?: return emptySet()
+        return args.keys.filterNot(fields::contains).toSet()
+    }
+
     sealed interface Dispatch {
         /** Nothing to send (notification, response, blank line). */
         object None : Dispatch
@@ -68,15 +81,18 @@ class McpServer(
             fun ack(): String = result(id, emptyMap<String, Any?>())
         }
 
-        class Call(val id: Any?, val name: String, val args: Map<String, Any?>, val caller: PhoneCaller?,
+        class Call(val id: Any?, val name: String, args: Map<String, Any?>, val caller: PhoneCaller?,
                    private val server: McpServer, val dispatchSeq: Long? = null) : Dispatch {
+            private val ignored = server.unusedFields(name, args)
+            val args = if (ignored.isEmpty()) args else args.filterKeys { it !in ignored }
+
             /** Runs the tool (blocking) and returns the response line. */
             fun run(handler: ((String, Map<String, Any?>, PhoneCaller?) -> ToolOutput)? = null): String =
-                server.runCall(id, name, args, caller, handler)
+                server.runCall(id, name, args, caller, handler, ignoredFields = ignored)
 
             internal fun runWithCommit(commit: PhoneReplyCommit,
                 handler: (String, Map<String, Any?>, PhoneCaller?) -> ToolOutput): String =
-                server.runCall(id, name, args, caller, handler, commit)
+                server.runCall(id, name, args, caller, handler, commit, ignored)
         }
     }
 
@@ -147,7 +163,9 @@ class McpServer(
                     PhoneCaller.parse(meta[PhoneCaller.META_KEY])
                         ?: return Dispatch.Reply(error(id, INVALID_PARAMS, "Invalid phone caller context"))
                 } else null
-                unavailableTool?.invoke(name)?.let { return Dispatch.Reply(result(id, toolResult(it))) }
+                unavailableTool?.invoke(name)?.let {
+                    return Dispatch.Reply(result(id, toolResult(it, unusedFields(name, args))))
+                }
                 // Optional host correlation, never part of caller identity or tool arguments.
                 val dispatchSeq = if (caller != null && name == PhoneToolCatalog.TASK) {
                     ((meta?.get(PhoneCaller.META_KEY) as? Map<*, *>)?.get("dispatchSeq") as? Long)
@@ -170,15 +188,17 @@ class McpServer(
     )
 
     internal fun runCall(id: Any?, name: String, args: Map<String, Any?>, caller: PhoneCaller?, handler: ((String, Map<String, Any?>, PhoneCaller?) -> ToolOutput)? = null,
-                         nativeReplyCommit: PhoneReplyCommit? = null): String {
+                         nativeReplyCommit: PhoneReplyCommit? = null,
+                         ignoredFields: Set<String> = unusedFields(name, args)): String {
+        val input = if (ignoredFields.isEmpty()) args else args.filterKeys { it !in ignoredFields }
         val out = try {
-            if (name == DiagnosticsTool.NAME && diagnostics != null) diagnostics.invoke(args, caller)
-            else (handler ?: call)(name, args, caller)
+            if (name == DiagnosticsTool.NAME && diagnostics != null) diagnostics.invoke(input, caller)
+            else (handler ?: call)(name, input, caller)
         } catch (e: Throwable) {
             // l10n:keep agent tool error
             ToolOutput("手机操控出错：${e.javaClass.simpleName}${e.message?.let { "：$it" } ?: ""}", isError = true)
         }
-        val line = result(id, toolResult(out))
+        val line = result(id, toolResult(out, ignoredFields))
         // Only the exact, fully encoded original response can bind its displayed focus evidence.
         if (!out.isError && nativeReplyCommit != null && out.focusObservation?.bind(nativeReplyCommit) == true)
             out.nativeReplyCommit = nativeReplyCommit
@@ -198,7 +218,7 @@ class McpServer(
         val KNOWN_VERSIONS = listOf("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
         const val LATEST_VERSION = "2025-11-25"
 
-        fun toolResult(out: ToolOutput): Map<String, Any?> {
+        fun toolResult(out: ToolOutput, ignoredFields: Set<String> = emptySet()): Map<String, Any?> {
             val content = ArrayList<Map<String, Any?>>()
             content += linkedMapOf("type" to "text", "text" to out.text)
             val image = out.image
@@ -208,6 +228,17 @@ class McpServer(
                     "data" to java.util.Base64.getEncoder().encodeToString(image),
                     "mimeType" to out.imageMime,
                 )
+            }
+            if (ignoredFields.isNotEmpty()) {
+                val names = ignoredFields.take(6).map { name ->
+                    val printable = name.map { c -> if (Character.isISOControl(c) || Character.getType(c) == Character.FORMAT.toInt()) '�' else c }.joinToString("")
+                    if (printable.codePointCount(0, printable.length) <= 64) printable
+                    else printable.substring(0, printable.offsetByCodePoints(0, 63)) + "…"
+                }
+                val remaining = ignoredFields.size - names.size
+                val suffix = if (remaining > 0) "，另有 $remaining 个" else "" // l10n:keep
+                content += linkedMapOf("type" to "text", "text" to // l10n:keep agent tool result
+                    "已忽略多余字段 ${Json.write(names)}$suffix。当前工具不需要这些字段。")
             }
             return linkedMapOf("content" to content, "isError" to out.isError)
         }

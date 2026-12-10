@@ -241,6 +241,7 @@ phone-model-minimum-reasoning.diff
 companion-screen-empty-piai.diff
 piai-anthropic-split-crlf.diff
 phone-task-dispatch-seq.diff
+tool-ignore-extra-arguments.diff
 companion-screen-detail.diff
 companion-screen-line-checkpoint.diff
 companion-screen-line-receipts.diff

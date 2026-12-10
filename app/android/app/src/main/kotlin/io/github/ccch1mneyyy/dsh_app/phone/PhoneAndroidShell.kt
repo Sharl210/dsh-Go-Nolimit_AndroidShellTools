@@ -26,11 +26,9 @@ object PhoneAndroidShell {
 
     /**
      * A timeout or byte ceiling outside the configured range is clamped and reported.
-     * The optional description is caller metadata and is never used for execution or approval.
      */
     fun parse(args: Args, limits: ShellLimits = ShellLimits()): Request? {
-        if (!ShellLimits.valid(limits) || !args.onlyKeys("command", "timeout_ms", "description")) return null
-        if (args.provided("description") && args.strictText("description") == null) return null
+        if (!ShellLimits.valid(limits) || !args.onlyKeys("command", "timeout_ms")) return null
         val command = args.strictText("command") ?: return null
         if (!validCommand(command)) return null
         val notices = mutableListOf<String>()

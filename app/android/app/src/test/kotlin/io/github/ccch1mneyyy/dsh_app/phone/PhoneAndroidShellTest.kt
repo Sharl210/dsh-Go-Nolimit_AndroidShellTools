@@ -172,16 +172,91 @@ class PhoneAndroidShellTest {
         }
     }
 
-    @Test fun optionalDescriptionDoesNotAffectCommandOrConfirmation() {
+    @Test fun mcpIgnoresExtraShellArgumentsWithoutChangingTheApproval() {
         Fixture().use { f ->
             val command = "printf hello"
             val description = "read-only check"
-            val out = f.call(command, mapOf("description" to description))
-            assertFalse(out.isError)
+            val server = McpServer(PhoneToolCatalog.listJson(), { name, args, _ -> f.core.call(name, args) })
+            fun result(args: Map<String, Any?>): Map<*, *> {
+                val request = Json.write(mapOf("jsonrpc" to "2.0", "id" to 1, "method" to "tools/call",
+                    "params" to mapOf("name" to PhoneToolCatalog.ANDROID_SHELL, "arguments" to args)))
+                return (Json.parse(checkNotNull(server.handle(request))) as Map<*, *>)["result"] as Map<*, *>
+            }
+            val response = result(mapOf("command" to command, "description" to description, "unused" to true))
+            assertEquals(false, response["isError"])
+            val content = (response["content"] as List<*>).map { (it as Map<*, *>)["text"] as String }
+            assertEquals(true, (Json.parse(content.first()) as Map<*, *>)["started"])
+            // Map iteration order is not part of the contract; both names must appear.
+            assertTrue(content.last().startsWith("已忽略多余字段 ["))
+            assertTrue(content.last().contains("\"description\""))
+            assertTrue(content.last().contains("\"unused\""))
+            assertTrue(content.last().endsWith("当前工具不需要这些字段。"))
+            assertFalse(content.last().contains(description))
             assertEquals(command, f.capturedCommand)
-            assertEquals(1, f.asks.size)
+            assertTrue(f.asks.single().sentence.contains(command))
+            assertFalse(f.asks.single().sentence.contains(description))
             assertEquals(1, f.dispatches)
+            val invalid = result(mapOf("command" to command, "timeout_ms" to "5000", "description" to description))
+            assertEquals(true, invalid["isError"])
+            assertEquals(1, f.executorCalls)
         }
+    }
+
+    @Test fun mcpDropsUndeclaredFieldsOnAnyToolAndStillHandsOverTheRest() {
+        val seen = mutableMapOf<String, Map<String, Any?>>()
+        val server = McpServer(PhoneToolCatalog.listJson(), { name, args, _ ->
+            seen[name] = args
+            ToolOutput("ok")
+        })
+        fun call(name: String, args: Map<String, Any?>): Map<*, *> {
+            val request = Json.write(mapOf("jsonrpc" to "2.0", "id" to 1, "method" to "tools/call",
+                "params" to mapOf("name" to name, "arguments" to args)))
+            return (Json.parse(checkNotNull(server.handle(request))) as Map<*, *>)["result"] as Map<*, *>
+        }
+        fun texts(response: Map<*, *>) = (response["content"] as List<*>).map { (it as Map<*, *>)["text"] as String }
+
+        // android_shell keeps the command and loses both undeclared fields.
+        val shell = call(PhoneToolCatalog.ANDROID_SHELL,
+            mapOf("command" to "printf ok", "timeout_ms" to 1000, "description" to "note", "unused" to true))
+        assertEquals(mapOf("command" to "printf ok", "timeout_ms" to 1000), seen[PhoneToolCatalog.ANDROID_SHELL])
+        val shellNotice = texts(shell).last()
+        assertTrue(shellNotice.startsWith("已忽略多余字段 ["))
+        assertTrue(shellNotice.contains("\"description\""))
+        assertTrue(shellNotice.contains("\"unused\""))
+        assertFalse(shellNotice.contains("note"))
+
+        // Declared fields survive verbatim next to the drop.
+        val tap = call(PhoneToolCatalog.TAP, mapOf("screen" to "main", "id" to 1, "extra" to "1"))
+        assertEquals(mapOf("screen" to "main", "id" to 1), seen[PhoneToolCatalog.TAP])
+        assertEquals("已忽略多余字段 [\"extra\"]。当前工具不需要这些字段。", texts(tap).last())
+
+        // Nested step objects stay intact: run() accepts arbitrary keys inside a step.
+        val step = mapOf("do" to "key", "key" to "back", "anything" to 2)
+        call(PhoneToolCatalog.RUN, mapOf("steps" to listOf(step), "unknown_top_level" to true))
+        assertEquals(mapOf<String, Any?>("steps" to listOf(step)), seen[PhoneToolCatalog.RUN])
+
+        // A call with nothing undeclared reports nothing extra.
+        assertEquals(listOf("ok"), texts(call(PhoneToolCatalog.SCREEN, mapOf("detail" to true))))
+    }
+
+    @Test fun mcpReportsDroppedNamesOnlyAndNeverTheirValues() {
+        val seen = mutableMapOf<String, Map<String, Any?>>()
+        val server = McpServer(PhoneToolCatalog.listJson(), { name, args, _ -> seen[name] = args; ToolOutput("ok") })
+        val many = linkedMapOf<String, Any?>("command" to "printf ok", "secret" to "sk-live-do-not-echo",
+            "lin\u0007e" to 1, "z".repeat(80) to 2)
+        for (index in 0 until 5) many["extra_$index"] = index
+        val request = Json.write(mapOf("jsonrpc" to "2.0", "id" to 1, "method" to "tools/call",
+            "params" to mapOf("name" to PhoneToolCatalog.ANDROID_SHELL, "arguments" to many)))
+        val result = (Json.parse(checkNotNull(server.handle(request))) as Map<*, *>)["result"] as Map<*, *>
+        val notice = (result["content"] as List<*>).map { (it as Map<*, *>)["text"] as String }.last()
+        assertTrue("values must never be echoed", !notice.contains("sk-live-do-not-echo"))
+        assertTrue("a control character cannot break the notice", notice.contains("lin\uFFFD"))
+        assertTrue("a long name is shortened", notice.contains("z".repeat(63) + "…"))
+        assertFalse(notice.contains("z".repeat(64)))
+        assertTrue("the remainder is counted", notice.contains("另有"))
+        // The command itself is what reached the tool.
+        assertEquals("printf ok", seen[PhoneToolCatalog.ANDROID_SHELL]?.get("command"))
+        assertEquals(setOf("command"), seen[PhoneToolCatalog.ANDROID_SHELL]?.keys)
     }
 
     @Test fun defaultTimeoutIsFourMinutes() {
