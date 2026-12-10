@@ -171,6 +171,26 @@ jobs:
             { echo "::error::APK package is not $want"; exit 1; }
           [[ $badge == *"versionName='$VERSION'"* && $badge == *"versionCode='$BUILD_NUMBER'"* ]] ||
             { echo "::error::APK version changed; expected $VERSION / $BUILD_NUMBER"; exit 1; }
+      - name: Verify the APK is signed by the repository keystore
+        run: |
+          # A missing or unusable key.properties would silently fall back to a
+          # per-build debug key, which is exactly what pinning the signature was
+          # meant to stop. Check the certificate, not just that a signature exists.
+          apk=app/build/app/outputs/flutter-apk/app-arm64-release.apk
+          apksigner=$(ls -1d "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n 1)
+          # An unsigned APK makes apksigner exit non-zero; keep going so the
+          # error below names the actual problem instead of a bare exit code.
+          "$apksigner" verify --print-certs "$apk" > apk-certs.txt || true
+          grep -F 'Signer #1 certificate DN: CN=DSH Go' apk-certs.txt >/dev/null ||
+            { echo "::error::APK is not signed by the DSH Go release key"; cat apk-certs.txt; exit 1; }
+          fingerprint=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' apk-certs.txt | tr -d ':' | tr 'A-F' 'a-f')
+          want=$(keytool -list -v -keystore app/android/keystore/release.jks \
+                   -storepass "$(sed -n 's/^storePassword=//p' app/android/key.properties)" \
+                   -alias "$(sed -n 's/^keyAlias=//p' app/android/key.properties)" |
+                 sed -n 's/^[[:space:]]*SHA256: //p' | tr -d ':' | tr 'A-F' 'a-f')
+          [[ -n $fingerprint && $fingerprint == "$want" ]] ||
+            { echo "::error::APK signing certificate does not match app/android/keystore/release.jks"; exit 1; }
+          echo "signing certificate: $fingerprint"
       - name: Prepare direct Release assets
         run: |
           # The file name follows the package identity, so a run-track build keeps
