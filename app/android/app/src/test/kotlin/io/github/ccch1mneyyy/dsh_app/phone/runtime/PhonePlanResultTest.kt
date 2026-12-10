@@ -15,8 +15,8 @@ class PhonePlanResultTest {
         }
     }
 
-    @Test fun allEightOutcomesHaveStableWireValues() {
-        val values = listOf("done", "expect_failed", "not_found", "ambiguous", "denied", "sensitive", "stopped", "timeout")
+    @Test fun everyOutcomeHasAStableWireValue() {
+        val values = listOf("done", "expect_failed", "not_found", "ambiguous", "denied", "sensitive", "stopped", "timeout", "paused")
         assertEquals(values.size, PlanOutcome.entries.size)
         for ((outcome, wire) in PlanOutcome.entries.zip(values)) {
             val record = PhonePlanResult(outcome, if (outcome == PlanOutcome.DONE) null else 2,

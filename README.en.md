@@ -290,6 +290,17 @@ To inspect APK build commands without building:
 DSH_BETA_TOKEN_FILE= bash tooling/build-apk.sh --dry-run -f all
 ```
 
+## Customizations in this fork
+
+This repository carries a set of its own customizations on top of upstream. They are this fork's product decisions, not upstream behaviour, and they survive every upstream sync:
+
+- **Pausing phone control only ever comes from the person pressing 暂停.** Returning to the chat, tapping the live-activity back action, closing a takeover card, or a temporarily unreadable main screen no longer changes the task state; the task keeps running. A paused task answers the next call immediately with "the task is paused by the user" instead of blocking on a wait.
+- **Android Shell execution limits have no hard ceiling.** Command bytes, timeout and output above the program ceiling run clamped to that ceiling with a notice in the result instead of being refused outright. Confirmation policy, danger rules and the three backends are on the settings page.
+- **The release signing key is committed.** Every artifact shares one signature, so a new build installs over the old one; see the section above.
+- **Releases run on GitHub Actions.** `.github/workflows/android-apk.yml` builds and publishes the APK with `SHA256SUMS`; upstream's `release-apk.yml` needs a self-hosted runner and secrets and is never run here.
+
+The reasoning, the files involved, the checklist to re-verify after each upstream sync, and how to roll back are recorded in [维护文档.md](维护文档.md) (Chinese, indexed by `MD-xxxx`). Read it before syncing upstream.
+
 ## Repository layout
 
 | Path | Contents |

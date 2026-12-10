@@ -1824,7 +1824,8 @@ class PhoneRuntimeCoreTest {
                 Decision.ALLOW_APP_FOR_TASK
             }
             val result = f.run(mapOf("do" to "open", "app" to "sample.app"), tap("继续"))
-            assertEquals("stopped", result["outcome"])
+            // A pause is its own outcome now, not a stop: the run did not end.
+            assertEquals(if (lock) "stopped" else "paused", result["outcome"])
             assertEquals(0, f.launchCount)
             assertEquals(0, f.main.reads)
             assertTrue(f.actions.isEmpty())
@@ -1861,8 +1862,9 @@ class PhoneRuntimeCoreTest {
             outcomes += result.outcome
             skipped += result.steps.single().skipped
         }
-        assertEquals(listOf(PlanOutcome.DONE, PlanOutcome.STOPPED, PlanOutcome.STOPPED,
-            PlanOutcome.DONE, PlanOutcome.STOPPED, PlanOutcome.STOPPED), outcomes)
+        // Screen order is MAIN, BACKGROUND; interruption order is none, pause, lock.
+        assertEquals(listOf(PlanOutcome.DONE, PlanOutcome.PAUSED, PlanOutcome.STOPPED,
+            PlanOutcome.DONE, PlanOutcome.PAUSED, PlanOutcome.STOPPED), outcomes)
         assertEquals(listOf(true, false, false, true, false, false), skipped)
     }
 
@@ -3106,7 +3108,7 @@ class PhoneRuntimeCoreTest {
             assertFalse(f.tasks.isStopped())
             assertEquals(pause != null, f.tasks.isPaused)
             assertEquals(pause != null, output.isError)
-            assertEquals(if (pause == null) PlanOutcome.DONE else PlanOutcome.STOPPED, result.outcome)
+            assertEquals(if (pause == null) PlanOutcome.DONE else PlanOutcome.PAUSED, result.outcome)
             assertTrue(diagnostic, output.text.contains("opened"))
             assertTrue(diagnostic, result.message.orEmpty().contains("opened"))
         }
@@ -3143,7 +3145,7 @@ class PhoneRuntimeCoreTest {
             assertFalse(f.tasks.isStopped())
             assertEquals(pauseAfterRead, f.tasks.isPaused)
             assertEquals(pauseAfterRead, output.isError)
-            assertEquals(if (pauseAfterRead) PlanOutcome.STOPPED else PlanOutcome.DONE, result.outcome)
+            assertEquals(if (pauseAfterRead) PlanOutcome.PAUSED else PlanOutcome.DONE, result.outcome)
             assertTrue(result.steps.single().completed)
             assertTrue(diagnostic, result.message.orEmpty().contains("opened"))
             if (pauseAfterRead) {
