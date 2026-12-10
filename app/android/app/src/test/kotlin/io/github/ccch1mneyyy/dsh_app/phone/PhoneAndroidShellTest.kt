@@ -218,7 +218,8 @@ class PhoneAndroidShellTest {
         // android_shell keeps the command and loses both undeclared fields.
         val shell = call(PhoneToolCatalog.ANDROID_SHELL,
             mapOf("command" to "printf ok", "timeout_ms" to 1000, "description" to "note", "unused" to true))
-        assertEquals(mapOf("command" to "printf ok", "timeout_ms" to 1000), seen[PhoneToolCatalog.ANDROID_SHELL])
+        // Integers arrive as Long after the JSON round trip, so compare in that type.
+        assertEquals(mapOf("command" to "printf ok", "timeout_ms" to 1000L), seen[PhoneToolCatalog.ANDROID_SHELL])
         val shellNotice = texts(shell).last()
         assertTrue(shellNotice.startsWith("已忽略多余字段 ["))
         assertTrue(shellNotice.contains("\"description\""))
@@ -227,13 +228,14 @@ class PhoneAndroidShellTest {
 
         // Declared fields survive verbatim next to the drop.
         val tap = call(PhoneToolCatalog.TAP, mapOf("screen" to "main", "id" to 1, "extra" to "1"))
-        assertEquals(mapOf("screen" to "main", "id" to 1), seen[PhoneToolCatalog.TAP])
+        assertEquals(mapOf("screen" to "main", "id" to 1L), seen[PhoneToolCatalog.TAP])
         assertEquals("已忽略多余字段 [\"extra\"]。当前工具不需要这些字段。", texts(tap).last())
 
         // Nested step objects stay intact: run() accepts arbitrary keys inside a step.
-        val step = mapOf("do" to "key", "key" to "back", "anything" to 2)
-        call(PhoneToolCatalog.RUN, mapOf("steps" to listOf(step), "unknown_top_level" to true))
-        assertEquals(mapOf<String, Any?>("steps" to listOf(step)), seen[PhoneToolCatalog.RUN])
+        call(PhoneToolCatalog.RUN, mapOf("steps" to listOf(mapOf("do" to "key", "key" to "back", "anything" to 2)),
+            "unknown_top_level" to true))
+        assertEquals(mapOf<String, Any?>("steps" to listOf(mapOf("do" to "key", "key" to "back", "anything" to 2L))),
+            seen[PhoneToolCatalog.RUN])
 
         // A call with nothing undeclared reports nothing extra.
         assertEquals(listOf("ok"), texts(call(PhoneToolCatalog.SCREEN, mapOf("detail" to true))))
