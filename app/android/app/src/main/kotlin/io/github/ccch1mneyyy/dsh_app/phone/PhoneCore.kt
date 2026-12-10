@@ -928,7 +928,7 @@ class PhoneCore(
         }
         fun keepReceipt(out: Out, stop: RuntimeStop?): Boolean = when (stop?.outcome) {
             PlanOutcome.TIMEOUT -> !out.error || out.decision == "timeout"
-            PlanOutcome.STOPPED -> out.acknowledgementSources != null
+            PlanOutcome.STOPPED, PlanOutcome.PAUSED -> out.acknowledgementSources != null
             else -> false
         }
         var returnedCollectionPolicy: PhonePolicies? = null
@@ -1113,9 +1113,11 @@ class PhoneCore(
                                         input: Boolean, mainOpenReceipt: Boolean): RuntimeDispatch {
                 if (initial.outcome != PlanOutcome.DONE || completed.outcome == PlanOutcome.DONE) return completed
                 val stopped = completed.outcome == PlanOutcome.TIMEOUT ||
-                    completed.outcome == PlanOutcome.STOPPED && out.acknowledgementSources != null
+                    (completed.outcome == PlanOutcome.STOPPED || completed.outcome == PlanOutcome.PAUSED) &&
+                    out.acknowledgementSources != null
                 if (!stopped && completed.localActions.isEmpty() &&
-                    !(mainOpenReceipt && completed.outcome == PlanOutcome.STOPPED)) return completed
+                    !(mainOpenReceipt && (completed.outcome == PlanOutcome.STOPPED ||
+                        completed.outcome == PlanOutcome.PAUSED))) return completed
                 if (stopped) rememberReceipt(out, input)
                 return completed.copy(message = joinReceipts(listOfNotNull(initial.message.takeUnless {
                     call.name == PhoneToolCatalog.RUN && initial.output != null
@@ -1545,7 +1547,8 @@ class PhoneCore(
                 val sensitiveResult = out.screen?.hidden == true || stop?.outcome == PlanOutcome.SENSITIVE
                 val candidates = if (readRefused == null && !sensitiveResult)
                     out.candidates.ifEmpty { observed.candidates } else emptyList()
-                val message = if (retainReceipt || mainOpenReceipt && stop?.outcome == PlanOutcome.STOPPED)
+                val message = if (retainReceipt || mainOpenReceipt && (stop?.outcome == PlanOutcome.STOPPED ||
+                    stop?.outcome == PlanOutcome.PAUSED))
                     joinReceipts(listOfNotNull(out.text, stop?.message).filter { it.isNotEmpty() }.distinct())
                 else stop?.message ?: readRefused?.message ?: out.text
                 val outcome = stop?.outcome ?: when {
