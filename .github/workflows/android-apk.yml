@@ -6,12 +6,12 @@ on:
       version:
         description: Official upstream version name, for example 1.7.0 or 1.7.0-run.3
         required: true
-        default: 1.7.0-run.4
+        default: 1.8.1
         type: string
       build_number:
         description: Official upstream Android versionCode
         required: true
-        default: '12091228'
+        default: '12100339'
         type: string
       package_name:
         description: >-
@@ -19,7 +19,7 @@ on:
           official builds the released identity (DSH Go, ...dsh_app) from the
           same sources. The version name and code are never changed by this.
         required: true
-        default: run
+        default: official
         type: choice
         options:
           - run
