@@ -181,9 +181,12 @@ jobs:
           # An unsigned APK makes apksigner exit non-zero; keep going so the
           # error below names the actual problem instead of a bare exit code.
           "$apksigner" verify --print-certs "$apk" > apk-certs.txt || true
-          grep -F 'Signer #1 certificate DN: CN=DSH Go' apk-certs.txt >/dev/null ||
+          # apksigner labels this block differently across build-tools versions
+          # ("Signer #1 certificate DN:" vs "V3.0 Signer: certificate DN:"), so
+          # match the stable tail rather than the whole prefix.
+          grep -F 'certificate DN: CN=DSH Go,' apk-certs.txt >/dev/null ||
             { echo "::error::APK is not signed by the DSH Go release key"; cat apk-certs.txt; exit 1; }
-          fingerprint=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' apk-certs.txt | tr -d ':' | tr 'A-F' 'a-f')
+          fingerprint=$(sed -n 's/.*certificate SHA-256 digest: //p' apk-certs.txt | tr -d ':' | tr 'A-F' 'a-f')
           want=$(keytool -list -v -keystore app/android/keystore/release.jks \
                    -storepass "$(sed -n 's/^storePassword=//p' app/android/key.properties)" \
                    -alias "$(sed -n 's/^keyAlias=//p' app/android/key.properties)" |
