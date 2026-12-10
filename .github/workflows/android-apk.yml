@@ -6,12 +6,12 @@ on:
       version:
         description: Official upstream version name, for example 1.7.0 or 1.7.0-run.3
         required: true
-        default: 1.8.1
+        default: 1.8.2
         type: string
       build_number:
         description: Official upstream Android versionCode
         required: true
-        default: '12100339'
+        default: '12110132'
         type: string
       package_name:
         description: >-
