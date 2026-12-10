@@ -14,10 +14,10 @@ val keyProps = Properties().apply {
 
 // A relative storeFile is read from the Android project directory that holds
 // key.properties, not from :app: `file()` would resolve it to app/android/app/.
-// An absolute path (what the upstream release workflow writes) is used as is.
-val keyStoreFile = keyProps.getProperty("storeFile")?.takeIf { it.isNotBlank() }?.let { path ->
-    java.io.File(path).let { if (it.isAbsolute) it else rootProject.file(path) }
-}
+// rootProject.file() returns an absolute path unchanged, which is what the
+// upstream release workflow writes into key.properties.
+val keyStoreFile = keyProps.getProperty("storeFile")?.takeIf { it.isNotBlank() }
+    ?.let { rootProject.file(it) }
 
 // Debug builds use the release key only when it is all there; they are never the build
 // that should stop over a half-filled key.properties.
