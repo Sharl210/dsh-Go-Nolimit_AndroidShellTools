@@ -283,7 +283,7 @@ bash runtime/build-runtime.sh x86_64
 DSH_BETA_TOKEN_FILE= bash tooling/build-apk.sh -f x64 --keep-daemon
 ```
 
-未配置 `app/android/key.properties` 时，本地 release 构建使用 debug 签名。它不能直接覆盖不同签名的官方安装包；请在测试设备上安装，保留已有数据，不要为解决签名冲突直接卸载正在使用的 App。发布签名与密钥文件不要提交到仓库。
+release 构建使用仓库内的 `app/android/keystore/release.jks`（口令在 `app/android/key.properties`），所有产物同一签名，新包可以直接覆盖旧包。本 fork 有意把发布密钥入库：没有分发的正式渠道需要防范，而每次用各机器自己的 debug 密钥会让每个包互相装不上，逼用户每次卸载重装。`tooling/build-apk.sh --release` 会设置 `DSH_REQUIRE_RELEASE_SIGNING=1`，密钥缺失时构建直接失败，不会静默退回 debug 签名。详见 [docs/release.md](docs/release.md#签名)。
 
 只查看 APK 构建命令，可运行：
 

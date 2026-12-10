@@ -349,55 +349,23 @@ AE 只留约 3 个月，想长期保留就定期把输出存下来。
 
 Android 只接受和已装版本**同一签名**的覆盖安装。`build.gradle.kts` 从 `app/android/key.properties` 读取发布签名；配置缺失时回落到打包机器的 `~/.android/debug.keystore`，仅供本地构建。正式发版必须先配置发布密钥。
 
-做法：生成一把发布密钥，只在发版机器上用，并离线备份（丢了等于以后再也发不了更新，所有用户都得卸载重装）。
+**本 fork 的做法：发布密钥入库。** 上游把密钥放在仓库外的发版机器上，本 fork 不这样做——理由是这里没有需要防范的对手：没有 Play 上架、没有对外分发的正式渠道，而 `release-apk.yml` 需要自托管 runner 与 secrets，本 fork 从不运行它。反过来，密钥不入库的代价很具体：每台构建机各自生成 debug 密钥，就得到各自不同的签名，每个包都装不上前一个包，用户每次升级都要卸载重装、丢数据。代价与收益反过来时，把密钥提交进仓库是正确选择。
 
-```sh
-keytool -genkeypair -v -keystore /home/you/keys/dsh-release.jks -keyalg RSA -keysize 4096 -validity 36500 -alias dsh
-```
+现状：
 
-`app/android/key.properties`（**加进 .gitignore，不要提交**）：
+- `app/android/keystore/release.jks`：RSA 4096，有效期至 2056 年，别名 `dsh-go`，证书主题 `CN=DSH Go, OU=Android Shell, O=dsh-Go, L=Shanghai, ST=Shanghai, C=CN`，SHA-256 `4A:07:71:A6:76:FC:B3:46:A0:DD:DD:4B:E1:FA:C0:47:90:8E:12:C8:3B:BD:F9:AE:7B:43:5E:B9:F1:0D:A7:E5`
+- `app/android/key.properties`：口令与别名，`storeFile=keystore/release.jks`（相对路径从 `app/android/` 解析，不是从 `:app`）
+- `app/android/.gitignore`：用 `!` 规则显式放行这两个文件
 
-```properties
-storeFile=/home/you/keys/dsh-release.jks
-storePassword=…
-keyAlias=dsh
-keyPassword=…
-```
+`storeFile` 的解析：相对路径按持有 `key.properties` 的 Android 工程目录解析；绝对路径原样使用（上游 release 工作流写的就是 `$RUNNER_TEMP` 下的绝对路径，两边都支持）。
 
-`app/android/app/build.gradle.kts`：
+**发版构建不允许静默用 debug 签名。** `tooling/build-apk.sh --release` 导出 `DSH_REQUIRE_RELEASE_SIGNING=1`，`build.gradle.kts` 在密钥缺失或 `storeFile` 指向不存在的文件时直接抛 `GradleException`。本地 `--debug`、`--side` 不带这个开关，仍回落到 debug 密钥。
 
-```kotlin
-import java.util.Properties
+换掉这把密钥意味着已装用户需要卸载重装一次（卸载会清空本地数据：对话、Linux 环境、设置、Keystore 里的 API Key）。没有换的必要就别换。
 
-val keyProps = Properties().apply {
-    rootProject.file("key.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
-}
+**已经发出去的包无法救回来。** 本 fork 此前每个 APK 用的都是构建机各自的 debug 密钥（`CN=Android Debug`），彼此不同。所以从下一个包起，装了旧包的用户第一次更新会被系统拒绝，App 会比对签名并提示「签名不一致，不能直接覆盖」。他们需要卸载一次再装，卸载清空本地数据（对话、Linux 环境、设置、Keystore 里的 API Key）。之后所有升级都正常，因为密钥从此固定。
 
-android {
-    signingConfigs {
-        create("release") {
-            storeFile = keyProps.getProperty("storeFile")?.let { file(it) }
-            storePassword = keyProps.getProperty("storePassword")
-            keyAlias = keyProps.getProperty("keyAlias")
-            keyPassword = keyProps.getProperty("keyPassword")
-        }
-    }
-    buildTypes {
-        release {
-            signingConfig = signingConfigs.getByName(if (keyProps.isEmpty) "debug" else "release")
-        }
-    }
-}
-```
-
-**换钥匙的代价**：已经装了 debug 签名版的人，第一次更新会被系统拒绝。App 会在安装前比对签名，提示「签名不一致，不能直接覆盖」，引导去发布页下载；他们得**卸载旧版再装新版一次**，卸载会清空本地数据（对话、Linux 环境、设置、Keystore 里的 API Key）。之后的更新都正常。
-
-想让老用户免卸载，有两条路，各有代价：
-
-| 做法 | 好处 | 代价 |
-|---|---|---|
-| 把现在那台机器的 `debug.keystore` 当发布密钥长期用 | 老用户无感 | 证书是「Android Debug」，口令是公开的 `android`，安全全靠文件不外泄；以后想换还是要走一次这个流程 |
-| APK 签名 v3 密钥轮换（`apksigner rotate` 生成 lineage，用 `apksigner sign --lineage` 重签） | Android 9+ 的老用户直接覆盖更新 | AGP 不直接支持，要在构建后手工重签；Android 8.x（minSdk 26）不认 lineage，仍需重装 |
+想免掉这一次卸载，只有 APK 签名 v3 密钥轮换一条路：`apksigner rotate` 生成 lineage，让新包的签名历史里包含旧签名。问题是要为**每一把**已发出去的 debug 密钥各做一次 lineage，而 Android 8.x（minSdk 26）不认 lineage，仍然要重装。代价大于收益，所以本 fork 不做，改为从现在起固定一把密钥。
 
 App 的签名预检认 lineage：新包的签名历史里含已装版本的签名，就当作一致。
 

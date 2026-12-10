@@ -162,6 +162,14 @@ elif ((side)); then
 else
   unset DSH_SIDE_BUILD DSH_RUN_BUILD
 fi
+# A release build must be signed by the release key, not by whatever debug key the
+# machine happens to have: a different key cannot install over an earlier build, so
+# the APK would look fine and be useless. app/android/build.gradle.kts enforces this.
+if [[ $mode == release ]]; then
+  export DSH_REQUIRE_RELEASE_SIGNING=1
+else
+  unset DSH_REQUIRE_RELEASE_SIGNING
+fi
 echo "dsh-go $name ($code, $when) · $mode · ${flavors[*]}$( ((beta)) && echo ' · beta channel')$( ((side)) && echo ' · side (dsh_app.test)')$( ((run)) && echo ' · run (dsh_app.run)')$( ((star_on)) && echo ' · star prompt')"
 if ((dry)); then
   for c in "${commands[@]}"; do echo "(cd app && ${c% })"; done

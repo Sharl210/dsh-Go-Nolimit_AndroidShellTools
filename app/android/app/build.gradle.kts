@@ -12,17 +12,25 @@ val keyProps = Properties().apply {
     rootProject.file("key.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
 }
 
+// A relative storeFile is read from the Android project directory that holds
+// key.properties, not from :app: `file()` would resolve it to app/android/app/.
+// An absolute path (what the upstream release workflow writes) is used as is.
+val keyStoreFile = keyProps.getProperty("storeFile")?.takeIf { it.isNotBlank() }?.let { path ->
+    java.io.File(path).let { if (it.isAbsolute) it else rootProject.file(path) }
+}
+
 // Debug builds use the release key only when it is all there; they are never the build
 // that should stop over a half-filled key.properties.
 // A password may be nothing but spaces; a path or an alias may not.
 val hasWholeReleaseKey = listOf("storeFile", "keyAlias").all { !keyProps.getProperty(it).isNullOrBlank() } &&
     listOf("storePassword", "keyPassword").all { !keyProps.getProperty(it).isNullOrEmpty() } &&
-    file(keyProps.getProperty("storeFile")).exists()
+    keyStoreFile?.exists() == true
 
 // Side-by-side builds:
 // - `--side` (DSH_SIDE_BUILD=1): local dev/test build (.test, "DSH Go 测试").
 // - `--run`  (DSH_RUN_BUILD=1): public preview track (.run, "DSH Run", own icon tint & update feed).
 // Both install next to the released app with the same signing key.
+val requireReleaseSigning = providers.environmentVariable("DSH_REQUIRE_RELEASE_SIGNING").orNull == "1"
 val sideBuild = providers.environmentVariable("DSH_SIDE_BUILD").orNull == "1"
 val runBuild = providers.environmentVariable("DSH_RUN_BUILD").orNull == "1"
 check(!(sideBuild && runBuild)) { "DSH_SIDE_BUILD and DSH_RUN_BUILD cannot both be 1" }
@@ -193,9 +201,9 @@ android {
     }
 
     signingConfigs {
-        if (!keyProps.isEmpty) {
+        if (hasWholeReleaseKey) {
             create("release") {
-                storeFile = keyProps.getProperty("storeFile")?.let { file(it) }
+                storeFile = keyStoreFile
                 storePassword = keyProps.getProperty("storePassword")
                 keyAlias = keyProps.getProperty("keyAlias")
                 keyPassword = keyProps.getProperty("keyPassword")
@@ -215,8 +223,17 @@ android {
             if (hasWholeReleaseKey) signingConfig = signingConfigs.getByName("release")
         }
         release {
-            // Use the release key when configured; local builds without key.properties fall back to debug.
-            signingConfig = signingConfigs.getByName(if (keyProps.isEmpty) "debug" else "release")
+            // A build that ships must never quietly wear the debug key: DSH_REQUIRE_RELEASE_SIGNING
+            // is set by tooling/build-apk.sh --release and by the release workflow, so a missing or
+            // half-written key stops the build here instead of producing an un-installable upgrade.
+            // Local builds without a key still fall back to debug.
+            if (requireReleaseSigning && !hasWholeReleaseKey) {
+                throw GradleException(
+                    "DSH_REQUIRE_RELEASE_SIGNING=1 but no usable release key: check app/android/key.properties " +
+                        "and that its storeFile exists ($keyStoreFile)."
+                )
+            }
+            signingConfig = signingConfigs.getByName(if (hasWholeReleaseKey) "release" else "debug")
             // Ours on top of Flutter's: phone control's privileged process and
             // its TLS libraries are reached by class name (see the file).
             proguardFiles("proguard-rules.pro")
