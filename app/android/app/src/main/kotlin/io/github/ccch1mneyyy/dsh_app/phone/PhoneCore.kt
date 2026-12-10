@@ -682,11 +682,9 @@ class PhoneCore(
         executionStatus.set(displayGuard)
         try {
             if (tasks.isPaused && prepared?.userTakeover == null) {
-                if (admitted != null) return Out("用户已暂停本任务，没有执行。请等待用户恢复。", error = true, summary = name, decision = "paused") // l10n:keep agent pause result
-                val go = scope.userWait { tasks.awaitResumeForCall(PAUSE_WAIT_MS) }
-                tasks.pauseWaitRefusal(owner, go)?.let { (message, decision) ->
-                    return Out(message, error = true, summary = name, decision = decision)
-                }
+                // A pause is only ever the person's explicit 暂停. It refuses at once instead of
+                // parking the call for ten minutes: a call that cannot run must say so now.
+                return Out("用户已暂停本任务，这次没有执行；恢复后重新调用即可。", error = true, summary = name, decision = "paused") // l10n:keep agent pause result
             }
             if (!current(owner)) return stoppedOut(name)
             // MAIN already excludes other app holders. Resolve again after waiting for it,
@@ -814,6 +812,7 @@ class PhoneCore(
     private fun runtimeOutcome(out: Out): PlanOutcome = when {
         out.screen?.hidden == true -> PlanOutcome.SENSITIVE
         !out.error -> PlanOutcome.DONE
+        out.decision == "paused" -> PlanOutcome.PAUSED
         out.decision == "denied" -> PlanOutcome.DENIED
         out.decision in setOf("refused:secret-field", "refused:system-page", "refused:secure") -> PlanOutcome.SENSITIVE
         out.decision?.startsWith("refused:") == true && out.decision != "refused:locked" -> PlanOutcome.DENIED
@@ -944,7 +943,7 @@ class PhoneCore(
         val referencesOpen = java.util.concurrent.atomic.AtomicBoolean(true)
         fun interrupted(): RuntimeStop? = when {
             !current(owner) || !env.enabled() -> RuntimeStop(PlanOutcome.STOPPED, PhoneTasks.STOPPED_MESSAGE)
-            tasks.isPaused -> RuntimeStop(PlanOutcome.STOPPED, "用户已暂停本任务，没有继续执行。") // l10n:keep
+            tasks.isPaused -> RuntimeStop(PlanOutcome.PAUSED, "用户已暂停本任务，这一步没有执行；恢复后重新调用即可。") // l10n:keep
             !legacy && env.isLocked() -> RuntimeStop(PlanOutcome.STOPPED, locked("run").text)
             remaining() <= 0 -> if (deadline.wasCancelled()) RuntimeStop(PlanOutcome.STOPPED, PhoneTasks.STOPPED_MESSAGE)
                 else RuntimeStop(PlanOutcome.TIMEOUT, "计划时间预算已用完；请核对当前屏幕，不要自动重试。") // l10n:keep
@@ -1455,6 +1454,7 @@ class PhoneCore(
                                         PlanOutcome.SENSITIVE -> "refused:secure"
                                         PlanOutcome.DENIED -> "denied"
                                         PlanOutcome.TIMEOUT -> "timeout"
+                                        PlanOutcome.PAUSED -> "paused"
                                         else -> "failed"
                                     })
                                 is Either.Right -> original.value
@@ -1673,6 +1673,7 @@ class PhoneCore(
             val reason = result.message?.takeIf { it.isNotEmpty() } ?: when (result.outcome) {
                 PlanOutcome.NOT_FOUND -> "没有找到匹配的目标，请核对当前屏幕。" // l10n:keep
                 PlanOutcome.AMBIGUOUS -> "多个目标匹配，请补充选择器：" + result.candidates.joinToString("；") { "${it.id} ${it.role} ${it.text}" } // l10n:keep
+                PlanOutcome.PAUSED -> "用户已暂停本任务，这一步没有执行；恢复后重新调用即可。" // l10n:keep
                 else -> "本步已停止，请核对当前屏幕后再决定下一步。" // l10n:keep
             }
             val local = localActionSummary(result.steps.flatMap { it.localActions })
@@ -1970,8 +1971,6 @@ class PhoneCore(
                     error = true, app = r.appLabel, summary = summary, decision = "review-unavailable")
             }
             if (!current(owner)) return stoppedAfterSystem(r, summary)
-            if (userTookOver && result != HandoffResult.CONTINUE && result != HandoffResult.STOP)
-                tasks.setPausedIfCurrent(owner, true)
             when (result) {
                 HandoffResult.CONTINUE -> {
                     lastScreen = PhoneScreen.MAIN
@@ -2003,7 +2002,6 @@ class PhoneCore(
         }
         if (!current(owner)) return stoppedAfterSystem(r, summary)
         if (userTookOver && (screen == null || screen.hidden || screen.secure)) {
-            tasks.setPausedIfCurrent(owner, true)
             return Out(r.message + "\n用户已点「继续」，主屏尚未读到，请核对当前页面。", error = true,
                 app = r.appLabel, summary = summary, decision = "review-unconfirmed") // l10n:keep agent handoff result
         }
@@ -3105,8 +3103,6 @@ class PhoneCore(
         }
         val explicit = userTakeover != null || joined
         if (!tasks.isCurrent(owner) || Thread.currentThread().isInterrupted) return stoppedOut("handoff")
-        if (explicit && result != HandoffResult.CONTINUE && result != HandoffResult.STOP)
-            tasks.setPausedIfCurrent(owner, true)
         val prefix = note?.let { "$it\n" } ?: ""
         return when (result) {
             HandoffResult.CONTINUE -> {
@@ -3115,7 +3111,6 @@ class PhoneCore(
                 val screen = mainScreenAfter(owner)
                 if (!current(owner)) return stoppedOut("handoff")
                 if (explicit && (screen == null || screen.hidden || screen.secure)) {
-                    tasks.setPausedIfCurrent(owner, true)
                     return Out(prefix + "用户已点「继续」，主屏尚未读到，请先核对当前页面。", error = true,
                         summary = "handoff", decision = "unconfirmed") // l10n:keep agent handoff result
                 }
@@ -3220,7 +3215,6 @@ class PhoneCore(
 
         /** Under DSH's 660 s MCP timeout, so the bridge always answers first. */
         const val MAX_TOTAL_MS = 640_000L
-        const val PAUSE_WAIT_MS = 600_000L
         const val HANDOFF_MS = 600_000L
 
         /** Tools whose success means the agent got past whatever refused it before. */

@@ -538,52 +538,6 @@ class PhoneTasks(
 
     val isPaused: Boolean get() = synchronized(lock) { paused }
 
-    /**
-     * Blocks while paused, up to [timeoutMs]. True to go on — only when the person resumed the same
-     * task; false when it was stopped or ended meanwhile, or the pause outlasted the timeout.
-     * Throws InterruptedException when the worker is interrupted.
-     */
-    fun awaitResume(timeoutMs: Long): Boolean {
-        val deadline = clock() + timeoutMs
-        synchronized(lock) {
-            val id = if (active) taskId else 0L
-            while (paused) {
-                val left = deadline - clock()
-                if (left <= 0) return false
-                lock.wait(minOf(left, 1000L))
-            }
-            // Ending a task clears its pause: that is no resume.
-            if (id != 0L && (!active || taskId != id)) return false
-            return clock() >= stoppedUntil
-        }
-    }
-
-    /** Keep a call interrupted while its pause wait is being classified. */
-    internal fun awaitResumeForCall(timeoutMs: Long): Boolean = try {
-        awaitResume(timeoutMs)
-    } catch (_: InterruptedException) {
-        Thread.currentThread().interrupt()
-        false
-    }
-
-    /** Classify only the completed pause wait, without applying a choice or resuming a task. */
-    internal fun pauseWaitRefusal(owner: Owner, resumed: Boolean, admitted: Boolean = true): Pair<String, String>? =
-        synchronized(lock) {
-            if (admitted && !Thread.currentThread().isInterrupted && currentLocked(owner)) {
-                return if (resumed) null else PAUSE_TIMEOUT_MESSAGE to "paused"
-            }
-            // Accept a stop reason only from the first transition out of this exact lifetime.
-            if (taskId == owner.taskId && lifecycle == owner.lifecycle + 1 && clock() < stoppedUntil) {
-                when (stopSource) {
-                    StopSource.USER -> return (STOPPED_MESSAGE + "。") to "stopped"
-                    StopSource.ENVIRONMENT, StopSource.SCREEN_OFF -> return (ENV_STOPPED_MESSAGE + "。") to "interrupted"
-                    null -> Unit
-                }
-            }
-            // l10n:keep agent interruption result
-            "原任务或本次调用已失效，本次操作没有继续执行。" to "interrupted"
-        }
-
     /** A task is running (an idle one counts until [expireIdle] or the next call ends it). */
     val isActive: Boolean get() = synchronized(lock) { active }
 
@@ -702,10 +656,6 @@ class PhoneTasks(
         /** 熄屏 / 无障碍断开 stopped this turn (not the person). */
         // l10n:keep agent environment-stop protocol
         const val ENV_STOPPED_MESSAGE = "手机操控被系统中断（熄屏或无障碍断开），本轮不再执行手机动作；恢复后下一轮会重新向你确认"
-
-        /** The call reached its pause wait deadline without observing a resume. */
-        // l10n:keep agent pause timeout protocol
-        const val PAUSE_TIMEOUT_MESSAGE = "本次手机操作等待恢复已满 10 分钟，没有继续执行。请告诉用户，恢复后可以继续。"
 
         /** The host ended this turn; the next turn asks again. */
         // l10n:keep agent run-end protocol

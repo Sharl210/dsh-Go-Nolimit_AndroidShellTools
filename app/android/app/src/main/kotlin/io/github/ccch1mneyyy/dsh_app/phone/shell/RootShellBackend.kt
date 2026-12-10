@@ -56,13 +56,21 @@ internal class RootShellBackend {
             val truncated = AtomicInteger(0)
             fun drain(input: InputStream, capture: ByteArrayOutputStream) = Thread({
                 val buffer = ByteArray(4096)
-                while (true) {
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    val keep = remaining.getAndUpdate { it - minOf(it, count) }
-                    val size = minOf(keep, count)
-                    if (size > 0) synchronized(capture) { capture.write(buffer, 0, size) }
-                    if (size < count) truncated.set(1)
+                // The child's streams are closed under this thread when the call ends
+                // (destroyForcibly, timeout, a disconnect). Closing a stream another thread
+                // is blocked reading fails that read with InterruptedIOException, which is
+                // the normal end of this drain, not a fault: swallow it and stop.
+                try {
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        val keep = remaining.getAndUpdate { it - minOf(it, count) }
+                        val size = minOf(keep, count)
+                        if (size > 0) synchronized(capture) { capture.write(buffer, 0, size) }
+                        if (size < count) truncated.set(1)
+                    }
+                } catch (_: java.io.IOException) {
+                    // Closed under us, or the child is gone. Whatever was read is already captured.
                 }
             }, "dsh-root-output").apply { isDaemon = true; start() }
             val outThread = drain(child.inputStream, out)

@@ -816,7 +816,6 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
             answer(receipt.state.wire, receipt.packageName, receipt.reason)
             val pkg = receipt.packageName
             if (receipt.state != HandoffMoveState.MOVED || pkg == null) {
-                record.tasks.setPausedIfCurrent(owner, true)
                 throw IllegalStateException("尚未确认原应用位于主屏前台，请核对当前页面。") // l10n:keep agent handoff result
             }
             return "已把 ${label(pkg) ?: pkg} 搬到主屏。操作完点「继续」，将先重新读取主屏。" // l10n:keep agent handoff result

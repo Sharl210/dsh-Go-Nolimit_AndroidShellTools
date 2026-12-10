@@ -70,7 +70,8 @@ internal class PhoneSkillScriptReplay(private val store: PhoneSkillStore) {
                 val outcome = when (result.outcome) {
                     PlanOutcome.DONE -> "ok"
                     PlanOutcome.EXPECT_FAILED, PlanOutcome.NOT_FOUND, PlanOutcome.AMBIGUOUS -> "miss"
-                    PlanOutcome.DENIED, PlanOutcome.SENSITIVE, PlanOutcome.STOPPED, PlanOutcome.TIMEOUT -> "void"
+                    PlanOutcome.DENIED, PlanOutcome.SENSITIVE, PlanOutcome.STOPPED, PlanOutcome.TIMEOUT,
+                    PlanOutcome.PAUSED -> "void"
                 }
                 val needsRelearn = (appsChanged || terminalMiss) && outcome == "miss"
                 val reply = Reply.Finished(result, script.steps.take(completed),

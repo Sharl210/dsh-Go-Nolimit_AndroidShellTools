@@ -8,6 +8,7 @@ const _runOutcomes = {
   'denied': PhoneOperatorOutcome.denied,
   'sensitive': PhoneOperatorOutcome.sensitive,
   'stopped': PhoneOperatorOutcome.stopped,
+  'paused': PhoneOperatorOutcome.paused,
   'timeout': PhoneOperatorOutcome.timeout,
 };
 
@@ -153,7 +154,8 @@ Future<PhoneOperatorStepResult> _runOne(
           (outcome == PhoneOperatorOutcome.done ||
               outcome == PhoneOperatorOutcome.expectFailed ||
               outcome == PhoneOperatorOutcome.timeout ||
-              outcome == PhoneOperatorOutcome.stopped);
+              outcome == PhoneOperatorOutcome.stopped ||
+              outcome == PhoneOperatorOutcome.paused);
       final retainBeforeWrite = !sourceReadDenied && unconfirmedPost && (raw == null || after != null);
       return PhoneOperatorStepResult(
         PhoneOperatorOutcome.stopped,
@@ -274,6 +276,7 @@ Future<PhoneOperatorStepResult> _runOne(
       );
     }
     if (outcome == PhoneOperatorOutcome.stopped ||
+        outcome == PhoneOperatorOutcome.paused ||
         outcome == PhoneOperatorOutcome.timeout ||
         outcome == PhoneOperatorOutcome.sensitive ||
         outcome == PhoneOperatorOutcome.denied) {
@@ -310,7 +313,8 @@ Future<PhoneOperatorStepResult> _runOne(
       if (read.withholdCollected ||
           read.outcome == PhoneOperatorOutcome.sensitive ||
           read.outcome == PhoneOperatorOutcome.denied ||
-          read.outcome == PhoneOperatorOutcome.stopped) {
+          read.outcome == PhoneOperatorOutcome.stopped ||
+          read.outcome == PhoneOperatorOutcome.paused) {
         return PhoneOperatorStepResult(
           read.outcome,
           read.screen,

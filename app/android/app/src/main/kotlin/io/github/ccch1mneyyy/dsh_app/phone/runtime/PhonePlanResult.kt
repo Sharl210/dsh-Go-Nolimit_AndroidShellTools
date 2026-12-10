@@ -2,7 +2,7 @@ package io.github.ccch1mneyyy.dsh_app.phone.runtime
 
 enum class PlanOutcome(val wire: String) {
     DONE("done"), EXPECT_FAILED("expect_failed"), NOT_FOUND("not_found"), AMBIGUOUS("ambiguous"),
-    DENIED("denied"), SENSITIVE("sensitive"), STOPPED("stopped"), TIMEOUT("timeout"),
+    DENIED("denied"), SENSITIVE("sensitive"), STOPPED("stopped"), TIMEOUT("timeout"), PAUSED("paused"),
 }
 
 enum class WaitedFor(val wire: String) { EXPECT("expect"), STABLE("stable"), TIMEOUT("timeout"), NONE("none") }

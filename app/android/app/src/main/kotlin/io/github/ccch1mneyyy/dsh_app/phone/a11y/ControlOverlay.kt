@@ -1144,12 +1144,10 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
     }
 
     /**
-     * 回到 DSH Go: the chat (or companion room) this task belongs to. A task on the person's own screen is paused first —
-     * DSH would otherwise go on tapping in whatever app is in front, now DSH Go itself; one on the
-     * background screen goes on.
+     * 回到 DSH Go: the chat (or companion room) this task belongs to. The task keeps running —
+     * going back to the chat is not a pause; only 暂停 pauses, and only the person can press it.
      */
     private fun backToApp() {
-        if (!stoppedNote && !paused && !onBackground()) togglePause()
         endEditing()
         val control = PhoneControl.peek()
         val session = control?.liveTask()?.id?.let { control.taskSession(it) }

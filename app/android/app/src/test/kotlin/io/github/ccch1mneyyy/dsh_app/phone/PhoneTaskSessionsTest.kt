@@ -242,15 +242,7 @@ class PhoneTaskSessionsTest {
         assertNotEquals(oldOwner.taskId, legacy.snapshot().id)
     }
 
-    @Test fun pauseWaitExpiresWithoutStoppingTheSameRunOrDroppingItsAppApproval() {
-        checkPausedAppsCall(interrupt = false)
-    }
-
-    @Test fun interruptedPauseWaitDoesNotReportThatTheUserStoppedOrResumeTheTask() {
-        checkPausedAppsCall(interrupt = true)
-    }
-
-    private fun checkPausedAppsCall(interrupt: Boolean) {
+    @Test fun aPausedTaskRefusesTheNextCallAtOnceWithoutDroppingItsAppApproval() {
         // Start the legacy task without any prior worker, lease or queued admission.
         val tasks = legacy
         val owner = (tasks.begin() as PhoneTasks.Begin.Go).owner
@@ -258,36 +250,21 @@ class PhoneTaskSessionsTest {
         assertTrue(tasks.setPausedIfCurrent(owner, true))
         var appLists = 0
         lookup = { appLists++ }
-        val result = java.util.concurrent.FutureTask { invoke(null) }
-        val caller = Thread(result)
-        try {
-            caller.start()
-            val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-            // This sole APPS call has no journal or running predecessor. Its first timed wait
-            // is the pause, before preparation or the screen worker can run.
-            var waiting = caller.state == Thread.State.TIMED_WAITING
-            while (!waiting && !result.isDone && System.nanoTime() < until) {
-                caller.join(10)
-                waiting = caller.state == Thread.State.TIMED_WAITING
-            }
-            assertTrue("the paused call did not enter its wait", waiting)
-            if (interrupt) caller.interrupt() else time.addAndGet(PhoneCore.PAUSE_WAIT_MS)
-            val out = result.get(5, TimeUnit.SECONDS)
-            assertTrue(out.isError)
-            if (interrupt) assertEquals("原任务或本次调用已失效，本次操作没有继续执行。", out.text)
-            else assertEquals(PhoneTasks.PAUSE_TIMEOUT_MESSAGE, out.text)
-            assertEquals(0, appLists)
-            assertTrue(tasks.isCurrent(owner))
-            assertTrue(tasks.isPaused)
-            assertFalse(tasks.isStopped())
-            assertTrue(tasks.isApproved("example.app"))
-            assertTrue(tasks.setPausedIfCurrent(owner, false))
-            assertFalse(invoke(null).isError)
-            assertEquals(1, appLists)
-        } finally {
-            caller.interrupt()
-            caller.join(5_000)
-        }
+        // A pause never parks the call: it answers now, and nothing reaches the screen worker.
+        val started = System.nanoTime()
+        val out = invoke(null)
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        assertTrue(out.isError)
+        assertTrue("a paused call must answer at once, took ${elapsedMs}ms", elapsedMs < 1_000)
+        assertEquals("用户已暂停本任务，这次没有执行；恢复后重新调用即可。", out.text)
+        assertEquals(0, appLists)
+        assertTrue(tasks.isCurrent(owner))
+        assertTrue(tasks.isPaused)
+        assertFalse(tasks.isStopped())
+        assertTrue(tasks.isApproved("example.app"))
+        assertTrue(tasks.setPausedIfCurrent(owner, false))
+        assertFalse(invoke(null).isError)
+        assertEquals(1, appLists)
     }
 
     @Test fun stopAllStillStopsAPausedTaskEvenBeyondItsIdleTimeout() {
@@ -1449,7 +1426,7 @@ class PhoneTaskSessionsTest {
         assertEquals(1L, reads.get())
     }
 
-    @Test fun dismissingAnExplicitTakeoverKeepsTheTaskPausedWithoutReadingOrStopping() {
+    @Test fun dismissingAnExplicitTakeoverKeepsTheTaskRunningWithoutReadingOrStopping() {
         assertFalse(screen("A", background = true).isError)
         val record = task("A")
         val owner = checkNotNull(record.tasks.activeOwner())
@@ -1458,7 +1435,8 @@ class PhoneTaskSessionsTest {
         val result = sessions.run(admission, PhoneToolCatalog.HANDOFF, mapOf("reason" to "Edit"))
         assertTrue(result.isError)
         assertTrue(record.tasks.isCurrent(owner))
-        assertTrue(record.tasks.isPaused)
+        // Closing the card is not a pause: the task stays exactly as it was.
+        assertFalse(record.tasks.isPaused)
         assertFalse(record.tasks.isStopped())
         assertEquals(1L, reads.get())
     }

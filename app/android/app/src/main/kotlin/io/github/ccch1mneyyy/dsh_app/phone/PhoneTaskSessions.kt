@@ -496,13 +496,8 @@ class PhoneTaskSessions(
             }
             if (remainingMs(admission) <= 0) return deadlineOutput()
             if (task.tasks.isPaused && userOwner == null) {
-                val resumed = task.tasks.awaitResumeForCall(minOf(PhoneCore.PAUSE_WAIT_MS, remainingMs(admission)))
-                synchronized(lock) {
-                    val expiredAt = admission.expiredAt
-                    if ((expiredAt ?: clock()) >= deadlineMs(admission)) return deadlineOutput()
-                    val admitted = expiredAt == null && live(admission) && !blocked(task) && !task.closing
-                    task.tasks.pauseWaitRefusal(owner, resumed, admitted)?.let { return refusalOutput(it.first) }
-                }
+                // Refuse at once. A pause never parks a call waiting for someone to come back.
+                return refusalOutput("用户已暂停本任务，这次没有执行；恢复后重新调用即可。") // l10n:keep agent pause result
             }
             if (remainingMs(admission) <= 0) return deadlineOutput()
             val preparation = if (userOwner != null) {

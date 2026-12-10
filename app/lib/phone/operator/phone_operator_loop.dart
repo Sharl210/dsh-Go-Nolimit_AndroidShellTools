@@ -49,6 +49,7 @@ enum PhoneOperatorOutcome {
   sensitive,
   denied,
   stopped,
+  paused,
   timeout,
   unknown,
 }
@@ -340,7 +341,9 @@ Future<PhoneOperatorResult> runPhoneOperator({
               if (interrupted() case final reason?) {
                 // A native interjection can arrive in the final receipt after cancellation.
                 return handoff(
-                  result.outcome == PhoneOperatorOutcome.stopped && result.detail.isNotEmpty
+                  (result.outcome == PhoneOperatorOutcome.stopped ||
+                          result.outcome == PhoneOperatorOutcome.paused) &&
+                      result.detail.isNotEmpty
                       ? '$reason\n${result.detail}'
                       : reason,
                 );
@@ -391,6 +394,9 @@ Future<PhoneOperatorResult> runPhoneOperator({
                   consecutiveFailures = 0;
                 case PhoneOperatorOutcome.skipped:
                   break;
+                case PhoneOperatorOutcome.paused:
+                  // The person pressed 暂停. Say so and stop; nothing waits for a resume.
+                  return handoff(result.detail.isEmpty ? '用户已暂停本任务' : result.detail);
                 default:
                   if (result.outcome == PhoneOperatorOutcome.sensitive && result.actionConfirmed) {
                     return handoff('${result.outcome.name} · $summary');

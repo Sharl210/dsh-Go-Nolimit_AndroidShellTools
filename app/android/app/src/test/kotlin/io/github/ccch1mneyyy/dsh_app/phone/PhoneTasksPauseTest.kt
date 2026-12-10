@@ -4,27 +4,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicReference
 
 /** A pause holds the task: the idle limit never ends it, so DSH can't go on by itself. */
 class PhoneTasksPauseTest {
     @Volatile private var now = 1_000L
     private fun tasks() = PhoneTasks(clock = { now })
-
-    /** A call blocked in [PhoneTasks.awaitResume] on its own thread, as the phone worker waits. */
-    private class Waiter(t: PhoneTasks) {
-        val result = AtomicReference<Boolean?>(null)
-        private val done = CountDownLatch(1)
-        private val thread = Thread {
-            result.set(t.awaitResume(WAIT_MS))
-            done.countDown()
-        }.apply { isDaemon = true; start() }
-
-        fun returnedWithin(ms: Long): Boolean = done.await(ms, TimeUnit.MILLISECONDS)
-        fun interrupt() = thread.interrupt()
-    }
 
     @Test fun aPauseOutlastingTheIdleLimitStaysPausedAndKeepsTheWaiver() {
         val t = tasks()
@@ -48,40 +32,30 @@ class PhoneTasksPauseTest {
         assertTrue(t.isApproved("com.example"))
         // Nobody heard the task end.
         assertTrue(seen.none { !it.active })
-        // A call arriving now waits on the same task instead of starting a fresh one.
+        // A call arriving now joins the same task instead of starting a fresh one.
         t.callStarted()
         val next = t.begin() as PhoneTasks.Begin.Go
         assertFalse(next.newTask)
         assertEquals(first.taskId, next.taskId)
-        assertFalse(t.awaitResume(0))
         t.callEnded(t.activeOwner())
     }
 
-    @Test fun aCallWaitingOutThePauseDoesNotGoOnByItself() {
+    @Test fun aPauseNeverParksTheTaskSoTheIdleLimitStillCannotEndIt() {
         val t = tasks()
         t.callStarted()
         t.begin()
         t.waive()
         t.setPaused(true)
-        val waiter = Waiter(t)
-        try {
-            now += t.idleMs + 1
-            assertFalse(t.expireIdle())
-            now += t.idleMs * 3
-            assertFalse(t.expireIdle())
-            // Still waiting for the person: the expiry did not clear the pause under it.
-            assertFalse(waiter.returnedWithin(300))
-            assertTrue(t.isPaused)
-            assertTrue(t.isWaived)
-            // 继续 on the pill is what lets it go on.
-            t.setPaused(false)
-            assertTrue(waiter.returnedWithin(5_000))
-            assertEquals(true, waiter.result.get())
-            assertTrue(t.isWaived)
-        } finally {
-            waiter.interrupt()
-            t.callEnded(t.activeOwner())
-        }
+        now += t.idleMs + 1
+        assertFalse(t.expireIdle())
+        now += t.idleMs * 3
+        assertFalse(t.expireIdle())
+        // The pause outlived every idle limit without anything waiting on it.
+        assertTrue(t.isPaused)
+        assertTrue(t.isWaived)
+        t.setPaused(false)
+        assertTrue(t.snapshot().active)
+        t.callEnded(t.activeOwner())
     }
 
     @Test fun theIdleClockRestartsOnResume() {
@@ -113,40 +87,27 @@ class PhoneTasksPauseTest {
         assertTrue(t.expireIdle())
     }
 
-    @Test fun aStopWhileWaitingIsNoResume() {
+    @Test fun aStopClearsAPauseWithTheTask() {
         val t = tasks()
         t.callStarted()
         t.begin()
         t.setPaused(true)
-        val waiter = Waiter(t)
-        try {
-            assertFalse(waiter.returnedWithin(200))
-            t.stop("stopped on the pill")
-            assertTrue(waiter.returnedWithin(5_000))
-            assertEquals(false, waiter.result.get())
-        } finally {
-            waiter.interrupt()
-            t.callEnded(t.activeOwner())
-        }
+        t.stop("stopped on the pill")
+        assertFalse(t.isPaused)
+        assertTrue(t.isStopped())
+        t.callEnded(t.activeOwner())
     }
 
-    @Test fun theTaskEndingUnderTheWaitIsNoResume() {
+    @Test fun theEngineEndingTheTaskClearsThePause() {
         val t = tasks()
         t.callStarted()
         t.begin()
         t.setPaused(true)
-        val waiter = Waiter(t)
-        try {
-            assertFalse(waiter.returnedWithin(200))
-            // The engine went away: the pause clears with the task, but the call must not act.
-            t.endTask()
-            assertTrue(waiter.returnedWithin(5_000))
-            assertEquals(false, waiter.result.get())
-            assertFalse(t.isActive)
-        } finally {
-            waiter.interrupt()
-            t.callEnded(t.activeOwner())
-        }
+        // The engine went away: the pause clears with the task.
+        t.endTask()
+        assertFalse(t.isPaused)
+        assertFalse(t.isActive)
+        t.callEnded(t.activeOwner())
     }
 
     @Test fun anUnpausedIdleTaskStillEnds() {
@@ -159,10 +120,5 @@ class PhoneTasksPauseTest {
         assertFalse(t.isWaived)
         val next = t.begin() as PhoneTasks.Begin.Go
         assertTrue(next.newTask)
-    }
-
-    private companion object {
-        /** Longer than any clock jump here, so only a resume, stop or end lets a waiter return. */
-        const val WAIT_MS = 3_600_000L
     }
 }

@@ -814,7 +814,9 @@ class PhoneCorePromptOwnerTest {
         }
         val result = handoffCall()
         assertTrue(result.text, result.isError)
-        assertTrue(tasks.isPaused)
+        // 继续 did not yield a readable main screen, so the call reports that and stops there.
+        // It must not park the task: an unreadable screen is not the person pausing.
+        assertFalse(tasks.isPaused)
         assertFalse(tasks.isStopped())
         assertEquals("unconfirmed", core.log.last()?.decision)
     }
