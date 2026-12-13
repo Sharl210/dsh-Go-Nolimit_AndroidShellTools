@@ -69,7 +69,14 @@ Sending while the AI is replying is a **Steer** (does not interrupt; the AI sees
 - **Interrupt and send**: stops the current task and handles this first
 - **Queue**: sends after this turn finishes
 
-Steered and queued messages sit at the bottom of the chat where you can **Send now**, **Steer instead** or **Undo** back into the composer. When the composer is empty during a reply, Send becomes Stop; stopping lets queued messages start the next turn.
+Steered and queued messages sit at the bottom of the chat where you can **Send now**, **Steer instead** or **Undo** back into the composer. When the composer is empty during a reply, Send becomes Stop; stopping lets queued messages start the next turn. If a turn fails mid-way, tap **Continue** or **Retry** directly; when a file search cannot read some folders, the step notes that results may be **Incomplete**.
+
+## Timeline (task tree and mid-run controls)
+
+On DSH 0.3.0 or newer hosts, multi-step work shows a **Timeline** bar above the composer with the active task title and progress percentage. Tap it to open **Tasks** and **Reports**:
+
+- Inspect the full task tree (**In progress**, **Not started**, **Done**, **Blocked**, **For you to do**, **Still uncertain**) and periodic progress reports.
+- On supporting hosts, **Pause** or **Resume** a single task or the whole plan (DSH stops at a safe checkpoint and keeps progress), adjust **Priority**, or send a **Note** that DSH reads and answers at a safe point.
 
 ## Answer questions and approvals
 
@@ -79,7 +86,7 @@ Steered and queued messages sit at the bottom of the chat where you can **Send n
 
 ## Copy, quote and regenerate
 
-The action row under a reply copies, shares, branches and regenerates in one tap. Hold an AI reply for **Copy**, **Select text**, **Quote**, **Share**, **Regenerate** and **Branch here** (plus any native plugin actions). You can also select any passage in a message and tap **Quote** to quote just that excerpt. See [Sharing and replay](07-sharing.md) for sharing rules.
+The action row under a reply copies, shares, branches and regenerates in one tap. Tap any message to reveal or hide its timestamp (and model name on AI replies) without interfering with text selection, links, or code actions. When an AI reply contains a complete `html` code block, the card renders an inline interactive web page preview, with one-tap fix if the page hits errors. Hold an AI reply for **Copy**, **Select text**, **Quote**, **Share**, **Regenerate** and **Branch here** (plus any native plugin actions). You can also select any passage in a message and tap **Quote** to quote just that excerpt. See [Sharing and replay](07-sharing.md) for sharing rules.
 
 Hold your sent message text and tap **Edit and resend** in the toolbar, or **More** for the full menu.
 
@@ -94,7 +101,7 @@ The round button at the bottom of the chat list opens **All features** for DSH W
 
 ## Organize the chat list and Days you came by
 
-- **Days you came by**: tap the active-day header at the top of the drawer to open the **Days you came by** monthly bubble calendar and live GitHub Star count.
+- **Days you came by**: tap the active-day header at the top of the drawer to open the **Days you came by** monthly bubble calendar, the past-year conversation heatmap, and live GitHub Star count.
 - Single and batch actions: hold a chat for **Pin**, **Rename**, **Move to folder**, **Share**, **Select**, **Archive** and **Delete permanently**.
   - **Archive**: stops an active turn; tap **Undo** within 4 seconds to restore it untouched (leaving the app archives immediately). Find archived chats in **Search chats** and tap **Restore and open**.
   - **Delete permanently**: removes the chat record and its subagent chats from the host and cannot be undone. Working folders, produced files, branches, shared attachments and cloud shares stay (delete cloud shares separately). Running chats must be stopped first; chats with scheduled tasks are refused; older unsupported hosts report unsupported and never silently fall back to archive. Batch **Delete** stops the rest of the batch if the connection drops mid-way — refresh before retrying.
@@ -109,8 +116,8 @@ Swipe right to left over a chat to slide in **Shortcuts** (horizontally scrollab
 
 With a chat open, the panel shows **Info** and **Plugins** tabs, with terminal and full chat details at the top right:
 
-- **Basics**: full title (tap to rename), time, steps, changed files, output speed (tokens/sec), context use and tokens spent — each number jumps to its tab in chat details.
-- Quick controls: workspace, model, thinking depth, permissions, plan mode, agent preset, host and DSH version; model, thinking depth, permissions and plan mode can be changed right here.
+- **Basics**: full title (tap to rename), time, steps, changed files, output speed (tokens/sec), context use and tokens spent — each number jumps to its tab in chat details. On the Trajectory tab of **Chat details**, finished turns start collapsed with their start time; tap a turn card to jump straight back to that turn in chat, or tap the right-hand arrow to expand its steps.
+- Quick controls: workspace, **Runs on** (choose whether this chat runs commands and reads/writes files on this host or a chosen folder on an SSH host), model, thinking depth, permissions, plan mode, agent preset, host and DSH version; model, thinking depth, permissions and plan mode can be changed right here.
 - GitHub PR tracking: when the workspace is a GitHub repo and its branch has a pull request, a **PR** row shows state (open/draft/closed/merged) and CI status dot. Tap for failed checks (with the rest folded up to 100), review/merge status and Open on GitHub; closed or merged PRs show only while the branch's current commit is in them. Public repos need no sign-in (60 req/hr, 5-minute refresh); private repos can sign in to GitHub (`repo` scope, token kept on device, refreshes every minute and after each turn).
 - Status cards: **Progress** (goal and open to-dos), **Background jobs** (running first; tap for output) and **Subagents** appear when present; tap a card title to open chat details.
 - **Plugins**: holds all plugin panels (switch along the top when there are several), with your shortcut entries at the bottom.

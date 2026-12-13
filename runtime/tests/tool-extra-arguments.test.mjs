@@ -1,4 +1,4 @@
-// Real pinned ToolRuntime and native executor. Tools are synthetic probes whose
+// Real pinned ToolsService and native registry. Tools are synthetic probes whose
 // bodies record the arguments they actually receive.
 // DSH_PREFIX=<patched prefix> node --test runtime/tests/tool-extra-arguments.test.mjs
 import test from 'node:test';
@@ -11,8 +11,10 @@ const prefix = process.env.DSH_TEST_PREFIX ?? process.env.DSH_PREFIX;
 if (!prefix) throw new Error('Set DSH_TEST_PREFIX or DSH_PREFIX to the prepared patched runtime');
 const require = createRequire(join(resolve(prefix), 'package.json'));
 const load = name => import(pathToFileURL(require.resolve('@deepseek-ai/' + name)));
-const [{ Context }, { SystemPrompt }, { ToolRuntime, defineTool }, native] =
-  await Promise.all(['cordis', 'dsh-system-prompt', 'dsh-tools', 'dsh-tool-executor-native'].map(load));
+const [{ Context }, , { defineTool }] =
+  await Promise.all(['cordis', 'dsh-system-prompt', 'dsh-tools'].map(load));
+
+const { NativeToolRegistry, ToolExecutionPipeline } = await import(pathToFileURL(join(resolve(prefix), 'node_modules/@deepseek-ai/dsh-tools/lib/pipeline.js')));
 
 const DECLARED = { type: 'object', properties: { command: { type: 'string' } }, required: ['command'], additionalProperties: false };
 const NESTED = { type: 'object', properties: {
@@ -27,9 +29,10 @@ const DECLARED_SPEC = { command: { type: 'string', required: true } };
 async function fixture(t, { name, parameters, reply = 'Synthetic tool completed', spec }) {
   const ctx = new Context();
   t.after(() => ctx.fiber.dispose());
-  await ctx.plugin(SystemPrompt, {});
-  await ctx.plugin(ToolRuntime, {});
-  await ctx.plugin(native);
+  for (const name of ['dsh-session-data-persisted', 'dsh-session-store', 'dsh-session-projection', 'dsh-system-prompt', 'dsh-tools']) {
+    await ctx.plugin((await load(name)).default, {});
+  }
+  ctx.tools.setRoot(new NativeToolRegistry());
   const seen = [];
   const body = async args => { seen.push(args); return typeof reply === 'function' ? reply(args) : reply; };
   ctx.tools.register(spec
@@ -109,10 +112,12 @@ test('a program-dispatched call also receives the notice as turn context', async
   // never reaches the model as a plain tool result, so the notice is deferred too.
   const ctx = new Context();
   t.after(() => ctx.fiber.dispose());
-  await ctx.plugin(SystemPrompt, {});
-  await ctx.plugin(ToolRuntime, {});
-  const executor = new native.NativeToolExecutor(ctx);
-  const pipeline = executor.pipeline;
+  for (const name of ['dsh-session-data-persisted', 'dsh-session-store', 'dsh-session-projection', 'dsh-system-prompt', 'dsh-tools']) {
+    await ctx.plugin((await load(name)).default, {});
+  }
+  const rootRegistry = new NativeToolRegistry();
+  ctx.tools.setRoot(rootRegistry);
+  const pipeline = new ToolExecutionPipeline(ctx, { get: (name, agent) => rootRegistry.get(name, agent) });
   const seen = [];
   ctx.tools.register({ name: 'nested_probe', description: 'Synthetic nested probe', parameters: DECLARED,
     output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },

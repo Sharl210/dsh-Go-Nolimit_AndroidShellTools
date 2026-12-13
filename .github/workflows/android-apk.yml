@@ -6,12 +6,12 @@ on:
       version:
         description: Official upstream version name, for example 1.7.0 or 1.7.0-run.3
         required: true
-        default: 1.8.2
+        default: 1.9.0-run.1
         type: string
       build_number:
         description: Official upstream Android versionCode
         required: true
-        default: '12110132'
+        default: '12130154'
         type: string
       package_name:
         description: >-
@@ -123,7 +123,7 @@ jobs:
           EOF
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.22.1
+          node-version: 24.22.3
       - name: Install Flutter dependencies
         working-directory: app
         run: |
