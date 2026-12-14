@@ -119,6 +119,8 @@ class PhoneTaskSessionsTest {
     @After fun close() { pool.shutdownNow(); worker.shutdown(); backgroundWorkers.toList().forEach { it.shutdown() } }
 
     private fun journalCount(): Int = journalBytes?.let { ((Json.parse(it) as Map<*, *>)["records"] as List<*>).size } ?: 0
+    private fun journalTokens(): List<Any?> = journalBytes?.let { bytes ->
+        ((Json.parse(bytes) as Map<*, *>)["records"] as List<*>).map { (it as Map<*, *>)["token"] } } ?: emptyList()
 
     @Test fun interruptingTheCallerDuringAnAppQueryDoesNotReportAUserStopOrRetryTheQuery() {
         val entered = CountDownLatch(1)
@@ -676,7 +678,7 @@ class PhoneTaskSessionsTest {
 
     @Test fun interruptedProcessAllowsFreshTaskWithoutAcknowledgment() {
         val old = PhoneTaskJournal({ journalBytes }, { journalBytes = it; true }, "00000000-0000-4000-8000-000000000001")
-        assertTrue(old.mark(old.record((PhoneTasks().begin() as PhoneTasks.Begin.Go).owner)))
+        assertTrue(old.mark(old.record((PhoneTasks().begin() as PhoneTasks.Begin.Go).owner), PhoneToolCatalog.ANDROID_SHELL, "sleep"))
         val original = journalBytes
         assertFalse(invoke(null).isError) // Listing apps does not touch the journal.
         assertEquals(original, journalBytes)
@@ -707,12 +709,12 @@ class PhoneTaskSessionsTest {
     }
 
     @Test fun activeThinkingAndPurePauseKeepOneTokenUntilActualEnd() {
-        assertFalse(invoke("A", tool = PhoneToolCatalog.SCREEN).isError); val original = journalBytes
+        assertFalse(invoke("A", tool = PhoneToolCatalog.SCREEN).isError); val original = journalTokens()
         val task = task("A"); val owner = task.tasks.activeOwner()!!
         task.tasks.setPausedIfCurrent(owner, true); sessions.settleInactive(task)
-        assertEquals(original, journalBytes)
+        assertEquals(original, journalTokens())
         task.tasks.setPausedIfCurrent(owner, false)
-        assertFalse(invoke("A", tool = PhoneToolCatalog.SCREEN).isError); assertEquals(original, journalBytes)
+        assertFalse(invoke("A", tool = PhoneToolCatalog.SCREEN).isError); assertEquals(original, journalTokens())
         end("A"); assertEquals(0, journalCount())
     }
 

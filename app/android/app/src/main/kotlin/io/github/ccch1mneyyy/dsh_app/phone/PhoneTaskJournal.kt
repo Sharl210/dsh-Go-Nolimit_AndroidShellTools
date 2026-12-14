@@ -3,15 +3,21 @@ package io.github.ccch1mneyyy.dsh_app.phone
 import java.util.UUID
 
 /** The logical interruption record only. No payload, replay or physical-resource receipts.
- * Its storage lock never calls Tasks, the registry, listeners or UI. status() is memory-only. */
+ * Its storage lock never calls Tasks, the registry, listeners or UI. status() is memory-only.
+ * On restart, discard the previous process's bookkeeping without replaying actions or waiting
+ * for an acknowledgement. A storage failure still requires a successful retry. */
 class PhoneTaskJournal(
     private val read: () -> String?,
     private val commit: (String) -> Boolean,
     private val processInstance: String = PROCESS_INSTANCE,
+    /** Non-blocking write for a later action of a committed record. Losing it only makes the
+     * hint show an earlier action; a later commit carries the in-memory state anyway. */
+    private val save: (String) -> Unit = { commit(it) },
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     class Record internal constructor(val token: String, val process: String,
-        val taskId: Long, val lifecycle: Long, val startedAt: Long)
+        val taskId: Long, val lifecycle: Long, val startedAt: Long,
+        val tool: String = "", val detail: String = "", val at: Long = startedAt)
     private val lock = Any()
     private var loaded = false
     private var attempted = false
@@ -20,7 +26,7 @@ class PhoneTaskJournal(
     private var corruptToken: String? = null
     private var error: String? = null
     @Volatile private var summary: Map<String, Any?> = mapOf(
-        "version" to 1, "state" to "loading", "count" to 0, "batchToken" to null, "error" to null)
+        "version" to 1, "state" to "loading", "count" to 0, "batchToken" to null, "error" to null, "last" to null)
 
     fun status(): Map<String, Any?> = summary
     fun record(owner: PhoneTasks.Owner) = Record(UUID.randomUUID().toString(), processInstance,
@@ -46,16 +52,25 @@ class PhoneTaskJournal(
         }
     }
 
-    /** Runs on the bridge call thread, before Begin/prepare and outside all task locks. */
+    /** Runs on the bridge call thread, before Begin/prepare and outside all task locks.
+     * Only storage that cannot be read or written refuses; an earlier process's records never do. */
     fun refusal(): String? = synchronized(lock) {
         if (!loadLocked() || error != null) STORAGE_MESSAGE else null
     }
 
-    fun mark(record: Record): Boolean = synchronized(lock) {
+    /** The first action of a scope is committed before it runs. Later actions of the same scope
+     * only refresh what the hint shows and never refuse the call. */
+    fun mark(record: Record, tool: String, detail: String): Boolean = synchronized(lock) {
         if (!loadLocked() || error != null) return false
-        if (records.any { it.token == record.token }) return true
-        if (records.size >= 256) { error = "writeFailed"; publish(); return false }
-        write(records + record)
+        val acting = Record(record.token, record.process, record.taskId, record.lifecycle, record.startedAt, tool, detail, clock())
+        val index = records.indexOfFirst { it.token == record.token }
+        if (index >= 0) {
+            records = records.toMutableList().also { it[index] = acting }
+            try { save(encode(records)) } catch (_: Exception) {}
+            return true
+        }
+        if (records.size >= MAX_RECORDS) { error = "writeFailed"; publish(); return false }
+        write(records + acting)
     }
 
     /** Caller has proved this exact scope's body and strict cleanup finished. Even an unconfirmed
@@ -92,11 +107,11 @@ class PhoneTaskJournal(
     /** Old process records hold no live owners. Drop only their bookkeeping, without replaying work. */
     private fun discardPreviousProcessRecords(): Boolean = write(records.filter { it.process == processInstance })
 
-    private fun persist(next: List<Record>): Boolean = try {
-        commit(Json.write(mapOf("version" to 1, "records" to next.map { r -> mapOf(
-            "token" to r.token, "processInstance" to r.process, "taskId" to r.taskId,
-            "lifecycle" to r.lifecycle, "startedAt" to r.startedAt) })))
-    } catch (_: Exception) { false }
+    private fun encode(next: List<Record>) = Json.write(mapOf("version" to 1, "records" to next.map { r -> mapOf(
+        "token" to r.token, "processInstance" to r.process, "taskId" to r.taskId,
+        "lifecycle" to r.lifecycle, "startedAt" to r.startedAt, "tool" to r.tool, "detail" to r.detail, "at" to r.at) }))
+
+    private fun persist(next: List<Record>): Boolean = try { commit(encode(next)) } catch (_: Exception) { false }
 
     private fun write(next: List<Record>): Boolean {
         val ok = persist(next)
@@ -114,22 +129,25 @@ class PhoneTaskJournal(
             else -> "loading"
         }
         summary = mapOf("version" to 1, "state" to state, "count" to oldCount,
-            "batchToken" to corruptToken, "error" to error)
+            "batchToken" to corruptToken, "error" to error, "last" to null)
     }
 
     private fun decode(raw: String): List<Record> {
         val root = Json.parse(raw) as? Map<*, *> ?: error("format")
         require(root.keys == setOf("version", "records") && root["version"] == 1L)
         val list = root["records"] as? List<*> ?: error("records")
-        require(list.size <= 256)
+        require(list.size <= MAX_RECORDS)
         val decoded = list.map { item ->
             val m = item as? Map<*, *> ?: error("record")
-            require(m.keys == setOf("token", "processInstance", "taskId", "lifecycle", "startedAt"))
+            // 1.9.0 wrote no action keys; its records must still decode before cleanup.
+            require(m.keys - ACTION_KEYS == setOf("token", "processInstance", "taskId", "lifecycle", "startedAt"))
             fun uuid(key: String): String = (m[key] as? String)?.takeIf {
                 runCatching { UUID.fromString(it).toString() == it }.getOrDefault(false)
             } ?: error("uuid")
             fun number(key: String): Long = (m[key] as? Long)?.takeIf { it >= 0 } ?: error("number")
-            Record(uuid("token"), uuid("processInstance"), number("taskId"), number("lifecycle"), number("startedAt"))
+            val startedAt = number("startedAt")
+            Record(uuid("token"), uuid("processInstance"), number("taskId"), number("lifecycle"), startedAt,
+                m["tool"] as? String ?: "", m["detail"] as? String ?: "", m["at"]?.let { number("at") } ?: startedAt)
         }
         require(decoded.map { it.token }.distinct().size == decoded.size)
         return decoded
@@ -137,7 +155,41 @@ class PhoneTaskJournal(
 
     companion object {
         private val PROCESS_INSTANCE = UUID.randomUUID().toString()
+        private const val MAX_RECORDS = 256
+        private val ACTION_KEYS = setOf("tool", "detail", "at")
+        // Typed text, share text and notification bodies are never kept.
+        private val DETAIL_KEYS = listOf("command", "app", "url", "skill", "kind", "key", "direction", "dir", "target_text")
+        private const val DETAIL_MAX = 120
+        private val WHITESPACE = Regex("\\s+")
+        private val SHELL_BREAKS = Regex("[;&|()]+")
+        private val PROGRAM = Regex("[A-Za-z0-9_./+-]+")
+        // Escapes and quoted spans, an unterminated quote running to the end. Each becomes a quote
+        // mark that stays inside its word, so that word never passes PROGRAM.
+        private val QUOTED = Regex("""(?s)\\.|'[^']*'?|"(?:\\.|[^"\\])*"?""")
+
+        /** What the call was about to do, for the hint after a crash. Never credentials: a shell
+         * command keeps only its program names and a URL only its scheme and host. */
+        fun detail(args: Map<*, *>): String {
+            val text = summarize(args)?.replace(WHITESPACE, " ") ?: return ""
+            if (text.length <= DETAIL_MAX) return text
+            // Never persist half of a surrogate pair.
+            return text.take(if (text[DETAIL_MAX - 1].isHighSurrogate()) DETAIL_MAX - 1 else DETAIL_MAX) + "…"
+        }
+
+        // A local plan nests its actions; its first described step says where it was acting.
+        private fun summarize(args: Map<*, *>): String? = DETAIL_KEYS.firstNotNullOfOrNull { key ->
+            val value = (args[key] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return@firstNotNullOfOrNull null
+            when (key) { "command" -> programs(value); "url" -> site(value); else -> value }.takeIf { it.isNotEmpty() }
+        } ?: (args["steps"] as? List<*>)?.firstNotNullOfOrNull { step -> (step as? Map<*, *>)?.let(::summarize) }
+
+        private fun programs(command: String) = command.replace(QUOTED, "'").split(SHELL_BREAKS)
+            .mapNotNull { part -> part.trim().split(WHITESPACE).firstOrNull { it.isNotEmpty() && '=' !in it } }
+            .filter(PROGRAM::matches).distinct().joinToString(" ")
+
+        private fun site(url: String) = runCatching { java.net.URI(url) }.getOrNull()
+            ?.let { listOfNotNull(it.scheme, it.host).joinToString("://") }.orEmpty()
+
         // l10n:keep agent storage result
-        const val STORAGE_MESSAGE = "无法保存或读取任务状态，本次未执行。请在手机操控页重试保存或读取。"
+        const val STORAGE_MESSAGE = "无法保存或读取手机任务记录，本次未执行。请打开 DSH Go，在「设置 → 手机操控」页顶部的任务记录卡片上点按钮修复（不是系统的无障碍设置页）。"
     }
 }
